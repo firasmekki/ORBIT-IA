@@ -69,6 +69,31 @@ def provider_issues(provider: str) -> list[str]:
     return issues
 
 
+# What an administrator must set in .env for each provider, in order. The
+# status endpoint reports, per name, only whether it is valid - never a value.
+REQUIRED_SETTINGS = {
+    "gmail": ("GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_OAUTH_REDIRECT_URI", "EMAIL_TOKEN_ENCRYPTION_KEY"),
+    "outlook": ("OUTLOOK_OAUTH_CLIENT_ID", "OUTLOOK_OAUTH_CLIENT_SECRET", "OUTLOOK_OAUTH_REDIRECT_URI",
+                "OUTLOOK_OAUTH_AUTHORITY", "EMAIL_TOKEN_ENCRYPTION_KEY"),
+    "yahoo": (),
+}
+
+
+def _setup(provider: str, issues: list[str]) -> dict:
+    """Configuration help for the Connectivity page: the exact callback URI
+    to register with the provider (taken from the running configuration),
+    and each required variable flagged valid/invalid. No secret value."""
+    s = get_settings()
+    redirect = {"gmail": s.gmail_oauth_redirect_uri, "outlook": s.outlook_oauth_redirect_uri}.get(provider)
+    settings = [{"name": name, "ok": not any(name in issue for issue in issues)}
+                for name in REQUIRED_SETTINGS[provider]]
+    return {
+        "redirect_uri": redirect,
+        "settings": settings,
+        "authority": (s.outlook_oauth_authority or "common") if provider == "outlook" else None,
+    }
+
+
 def providers_status(db: Session, user_id) -> list[dict]:
     uid = _uuid(user_id)
     pending = {
@@ -87,6 +112,7 @@ def providers_status(db: Session, user_id) -> list[dict]:
             "status": "not_configured" if disabled else ("config_required" if issues else ("pending" if provider in pending else "ready")),
             "capabilities": to_jsonable(cls.capabilities),
             "permission": READ_SCOPE_LABELS[provider],
+            "setup": _setup(provider, issues),
         })
     return result
 

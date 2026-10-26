@@ -2,14 +2,12 @@ import { useEffect, useState, type FormEvent } from 'react'
 import {
   connectivityOverview, adminDeleteEmailPassword, adminSetEmailPassword, adminTestEmailConnector,
   adminUpdateEmailConnector, prepareConnectorEmail, readConnectorEmail, searchConnectorEmails,
-  sendConnectorEmail, type ConnectivitySnapshot, type ConnectorCard, type EmailHit,
-  whatsappContacts, addWhatsAppContact, deleteWhatsAppContact, prepareWhatsApp, type WhatsAppContact,
+  sendConnectorEmail, type ConnectivitySnapshot, type EmailHit,
 } from '../api/endpoints'
 import { EmailAccountsPanel } from '../components/EmailAccountsPanel'
 import { WebSearchPanel } from '../components/WebSearchPanel'
 import { IconMail } from '../components/Icons'
 import { useAuth } from '../context/AuthContext'
-import { isInternationalPhone } from '../lib/whatsappPhone'
 
 const STATE_LABEL: Record<string, string> = {
   not_configured: 'Non configuré', connected: 'Connecté', configured: 'Configuré, à tester',
@@ -42,17 +40,9 @@ export function ConnectivityPage() {
   const [draft, setDraft] = useState<Draft>({ to: '', subject: '', body: '' })
   const [pending, setPending] = useState<{ confirmation: string; draft: Draft } | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
-  const [contacts, setContacts] = useState<Record<string, WhatsAppContact>>({})
-  const [contact, setContact] = useState<WhatsAppContact>({ name: '', phone: '', category: '' })
-  const [waTarget, setWaTarget] = useState('')
-  const [waPhone, setWaPhone] = useState('')
-  const [waMessage, setWaMessage] = useState('')
-  const [waPreview, setWaPreview] = useState<{ url: string; phone: string; message: string; sent: false } | null>(null)
-  const [waContactErrors, setWaContactErrors] = useState<{ name?: string; phone?: string }>({})
-  const [waErrors, setWaErrors] = useState<{ phone?: string; message?: string }>({})
 
   async function refresh() { setData(await connectivityOverview()) }
-  useEffect(() => { void Promise.all([refresh(), whatsappContacts()]).then(([, w]) => setContacts(w.contacts)).catch((e) => setError(e instanceof Error ? e.message : 'Connectivité indisponible.')) }, [])
+  useEffect(() => { void refresh().catch((e) => setError(e instanceof Error ? e.message : 'Connectivité indisponible.')) }, [])
 
   async function run<T>(action: () => Promise<T>, after?: (value: T) => void) {
     setBusy(true); setError(null); setSuccess(null)
@@ -66,9 +56,10 @@ export function ConnectivityPage() {
   const email = data.email
   const isDirector = user?.role === 'DIRECTOR'
   const emailCard = data.connectors.find((item) => item.id === 'email_imap')
+  // Personal mailboxes (Gmail, Outlook, Yahoo) are EmailAccountsPanel; WhatsApp
+  // and the not-yet-built connectors are no longer listed on this page (their
+  // routes are unchanged).
   const webCard = data.connectors.find((item) => item.id === 'web_search')
-  // Personal mailboxes (Gmail, Outlook, Yahoo) have their own section below.
-  const future = data.connectors.filter((item) => !['email_imap', 'google_gmail', 'microsoft_outlook', 'yahoo_mail', 'web_search'].includes(item.id))
   const emailReady = email.enabled && ['configured', 'connected'].includes(email.state)
   const canUseEmail = emailReady && Boolean(user && email.tool_roles.search_emails?.includes(user.role))
   const canReadEmail = emailReady && Boolean(user && email.tool_roles.read_email?.includes(user.role))
@@ -92,61 +83,46 @@ export function ConnectivityPage() {
     })
   }
 
-  function saveWhatsAppContact(e: FormEvent) {
-    e.preventDefault()
-    const next: typeof waContactErrors = {}
-    if (!contact.name.trim()) next.name = 'Saisissez un nom.'
-    if (!isInternationalPhone(contact.phone)) next.phone = 'Utilisez le format international, par exemple +2348012345678.'
-    setWaContactErrors(next)
-    if (Object.keys(next).length) return
-    void run(async () => {
-      const result = await addWhatsAppContact({ ...contact, name: contact.name.trim(), phone: contact.phone.trim(), category: contact.category?.trim() || null })
-      setContacts(result.contacts)
-      setContact({ name: '', phone: '', category: '' })
-      setWaContactErrors({})
-    })
-  }
-
-  function prepareWhatsAppMessage(e: FormEvent) {
-    e.preventDefault()
-    const next: typeof waErrors = {}
-    if (!waTarget && !isInternationalPhone(waPhone)) next.phone = 'Saisissez un numéro au format + indicatif pays, par exemple +2348012345678.'
-    if (!waMessage.trim()) next.message = 'Saisissez le message à prévisualiser.'
-    setWaErrors(next)
-    if (Object.keys(next).length) return
-    void run(async () => setWaPreview(await prepareWhatsApp({ ...(waTarget ? { contact_id: waTarget } : { phone: waPhone.trim() }), message: waMessage.trim() })))
-  }
-
   return (
     <main className="page connectivity-page">
-      <div className="page-header"><h1>Connectivité</h1><p>Connexions externes, outils accessibles à l’assistant et autorisations accordées.</p></div>
+      <div className="page-header"><h1>Connectivité</h1><p>Connectez vos boîtes email personnelles et gérez les services externes utilisés par l’assistant.</p></div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {success && <div className="success-banner" role="status">{success}</div>}
       <EmailAccountsPanel />
-      <div className="connector-grid connector-grid-active">
-        {[emailCard, webCard].filter((x): x is ConnectorCard => Boolean(x)).map((connector) => (
-          <section className="card connector-card" key={connector.id}>
-            <div className="connector-card-heading"><span className="connector-icon" aria-hidden>{connector.id === 'email_imap' ? '✉' : '⌕'}</span>
-              <div><h2>{connector.name}</h2><span className={'connector-state connector-state-' + connector.state}>{STATE_LABEL[connector.state] ?? connector.state}</span></div>
-            </div>
-            <p>{connector.description}</p>
-            <dl><div><dt>Protocole</dt><dd>{connector.protocol}</dd></div>
-              <div><dt>Tools disponibles</dt><dd>{connector.tools.length} — {connector.tools.length ? connector.tools.join(', ') : 'Aucun'}</dd></div>
-              <div><dt>Permissions</dt><dd>{connector.permissions.length ? connector.permissions.join(', ') : 'Aucune'}</dd></div></dl>
-            {connector.error && <p className="connector-error">{connector.error}</p>}
-            {Boolean(connector.last_status?.error) && <p className="connector-error">{String(connector.last_status?.error)}</p>}
-            <div className="connector-actions">
-              {connector.id === 'email_imap' ? <>
-                <button className="btn btn-primary" onClick={() => setConfigOpen((v) => !v)}>Configurer</button>
-                <button className="btn" disabled={busy} onClick={() => void run(async () => { await adminTestEmailConnector(); await refresh() })}>Tester la connexion</button>
-                <button className="btn" disabled={busy || (!email.credentials_configured && !email.enabled)} onClick={() => void run(async () => { await adminUpdateEmailConnector({ enabled: !email.enabled }); await refresh() })}>{email.enabled ? 'Désactiver' : 'Activer'}</button>
-                <button className="btn" disabled={busy || !email.credentials_configured} onClick={() => void run(adminDeleteEmailPassword, () => { void refresh() })}>Révoquer</button>
-              </> : <button className="btn btn-primary" onClick={() => setWebOpen((v) => !v)}>Configurer</button>}
-            </div>
-            {connector.id === 'email_imap' && email.last_status?.checked_at && <small>Dernière vérification : {new Date(email.last_status.checked_at).toLocaleString()}</small>}
-          </section>
-        ))}
-      </div>
+      {webCard && <section className="card connectivity-compact" aria-labelledby="web-search-title">
+        <div className="connectivity-compact-main">
+          <span className="connector-icon" aria-hidden>⌕</span>
+          <div>
+            <h2 id="web-search-title">{webCard.name}</h2>
+            <p>Recherche d’informations récentes sur Internet, déclenchée par l’assistant selon les réglages de l’administrateur.</p>
+            {(webCard.error || Boolean(webCard.last_status?.error)) && <p className="connector-error">{webCard.error ?? String(webCard.last_status?.error)}</p>}
+          </div>
+        </div>
+        <div className="connectivity-compact-side">
+          <span className={'connector-state connector-state-' + webCard.state}>{STATE_LABEL[webCard.state] ?? webCard.state}</span>
+          {isDirector && <button className="btn" onClick={() => setWebOpen((v) => !v)}>{webOpen ? 'Fermer' : 'Configurer'}</button>}
+        </div>
+      </section>}
+      {isDirector && webOpen && <section className="connector-config"><WebSearchPanel /></section>}
+
+      {isDirector && emailCard && <details className="card connectivity-collapsible connectivity-admin">
+        <summary>
+          <span>Connecteur email partagé — Administration</span>
+          <span className={'connector-state connector-state-' + emailCard.state}>{STATE_LABEL[emailCard.state] ?? emailCard.state}</span>
+        </summary>
+        <p className="muted">Boîte IMAP/SMTP unique, configurée par l’administrateur et utilisée selon les rôles. Elle est distincte des comptes email personnels ci-dessus.</p>
+        <dl className="connectivity-admin-facts"><div><dt>Protocole</dt><dd>{emailCard.protocol}</dd></div>
+          <div><dt>Outils</dt><dd>{emailCard.tools.length ? emailCard.tools.join(', ') : 'Aucun'}</dd></div>
+          <div><dt>Permissions</dt><dd>{emailCard.permissions.length ? emailCard.permissions.join(', ') : 'Aucune'}</dd></div></dl>
+        {emailCard.error && <p className="connector-error">{emailCard.error}</p>}
+        {Boolean(emailCard.last_status?.error) && <p className="connector-error">{String(emailCard.last_status?.error)}</p>}
+        <div className="connector-actions">
+          <button className="btn btn-primary" onClick={() => setConfigOpen((v) => !v)}>Configurer</button>
+          <button className="btn" disabled={busy} onClick={() => void run(async () => { await adminTestEmailConnector(); await refresh() })}>Tester la connexion</button>
+          <button className="btn" disabled={busy || (!email.credentials_configured && !email.enabled)} onClick={() => void run(async () => { await adminUpdateEmailConnector({ enabled: !email.enabled }); await refresh() })}>{email.enabled ? 'Désactiver' : 'Activer'}</button>
+          <button className="btn" disabled={busy || !email.credentials_configured} onClick={() => void run(adminDeleteEmailPassword, () => { void refresh() })}>Révoquer</button>
+        </div>
+        {email.last_status?.checked_at && <small>Dernière vérification : {new Date(email.last_status.checked_at).toLocaleString()}</small>}
       {isDirector && configOpen && <section className="card connector-config">
         <form onSubmit={saveEmail}>
           <header className="connector-config-header">
@@ -219,50 +195,6 @@ export function ConnectivityPage() {
           </footer>
         </form>
       </section>}
-      {isDirector && webOpen && <section className="connector-config"><WebSearchPanel /></section>}
-
-      <section className="card connector-workbench whatsapp-workbench">
-        <header className="whatsapp-header"><div><h2>WhatsApp Click to Chat</h2><p>Gérez vos contacts, puis préparez un lien WhatsApp avec le message à vérifier.</p></div></header>
-
-        <section className="whatsapp-section" aria-labelledby="wa-contacts-title">
-          <h3 id="wa-contacts-title">Contacts</h3>
-          <form className="whatsapp-contact-form" onSubmit={saveWhatsAppContact} noValidate>
-            <div className="whatsapp-contact-fields">
-              <label className="whatsapp-field">Nom<input className="input" required maxLength={120} value={contact.name} aria-invalid={Boolean(waContactErrors.name)} aria-describedby={waContactErrors.name ? 'wa-contact-name-error' : undefined} onChange={(e) => { setContact({ ...contact, name: e.target.value }); setWaContactErrors({ ...waContactErrors, name: undefined }) }} />{waContactErrors.name && <small className="whatsapp-field-error" id="wa-contact-name-error">{waContactErrors.name}</small>}</label>
-              <label className="whatsapp-field">Numéro international<input className="input" type="tel" required inputMode="tel" placeholder="+2348012345678" maxLength={16} pattern={"^\\+[1-9]\\d{7,14}$"} value={contact.phone} aria-invalid={Boolean(waContactErrors.phone)} aria-describedby={waContactErrors.phone ? 'wa-contact-phone-error' : undefined} onChange={(e) => { setContact({ ...contact, phone: e.target.value }); setWaContactErrors({ ...waContactErrors, phone: undefined }) }} />{waContactErrors.phone && <small className="whatsapp-field-error" id="wa-contact-phone-error">{waContactErrors.phone}</small>}</label>
-              <label className="whatsapp-field"><span>Catégorie <small className="whatsapp-optional">(facultatif)</small></span><input className="input" maxLength={80} value={contact.category ?? ''} onChange={(e) => setContact({ ...contact, category: e.target.value })} /></label>
-            </div>
-            <div className="whatsapp-form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>Ajouter le contact</button></div>
-          </form>
-          <div className="whatsapp-contact-list" aria-label="Contacts enregistrés">
-            {Object.entries(contacts).length ? Object.entries(contacts).map(([id, item]) => <div className="whatsapp-contact-row" key={id}>
-              <div className="whatsapp-contact-details"><strong>{item.name}</strong><span>{item.phone}</span>{item.category && <small>{item.category}</small>}</div>
-              <div className="whatsapp-row-actions"><button className="btn" type="button" onClick={() => { setWaTarget(id); setWaPreview(null); setWaErrors({}) }}>Choisir</button><button className="btn" type="button" disabled={busy} onClick={() => void run(async () => { setContacts((await deleteWhatsAppContact(id)).contacts); setWaPreview(null); if (waTarget === id) setWaTarget('') })}>Supprimer</button></div>
-            </div>) : <p className="whatsapp-empty">Aucun contact enregistré pour le moment.</p>}
-          </div>
-        </section>
-
-        <section className="whatsapp-section whatsapp-compose" aria-labelledby="wa-compose-title">
-          <h3 id="wa-compose-title">Préparer un message</h3>
-          <form className="whatsapp-message-form" onSubmit={prepareWhatsAppMessage} noValidate>
-            <label className="whatsapp-field">Destinataire<select className="input" value={waTarget} onChange={(e) => { setWaTarget(e.target.value); setWaPreview(null); setWaErrors({}) }}><option value="">Saisir un numéro</option>{Object.entries(contacts).map(([id, item]) => <option key={id} value={id}>{item.name} · {item.phone}</option>)}</select></label>
-            {!waTarget && <label className="whatsapp-field">Numéro international<input className="input" type="tel" inputMode="tel" placeholder="+2348012345678" maxLength={16} pattern={"^\\+[1-9]\\d{7,14}$"} value={waPhone} aria-invalid={Boolean(waErrors.phone)} aria-describedby={waErrors.phone ? 'wa-message-phone-error' : undefined} onChange={(e) => { setWaPhone(e.target.value); setWaPreview(null); setWaErrors({ ...waErrors, phone: undefined }) }} />{waErrors.phone && <small className="whatsapp-field-error" id="wa-message-phone-error">{waErrors.phone}</small>}</label>}
-            <label className="whatsapp-field">Message<textarea className="input" rows={5} required maxLength={4000} value={waMessage} aria-invalid={Boolean(waErrors.message)} aria-describedby={waErrors.message ? 'wa-message-error' : undefined} onChange={(e) => { setWaMessage(e.target.value); setWaPreview(null); setWaErrors({ ...waErrors, message: undefined }) }} /></label>
-            {waErrors.message && <small className="whatsapp-field-error" id="wa-message-error">{waErrors.message}</small>}
-            <div className="whatsapp-form-actions"><button className="btn btn-primary" type="submit" disabled={busy}>Préparer l'aperçu</button></div>
-          </form>
-        </section>
-
-        {waPreview && <section className="whatsapp-preview" aria-labelledby="wa-preview-title" aria-live="polite">
-          <div className="whatsapp-preview-heading"><div><h3 id="wa-preview-title">Aperçu du message</h3><p>Vérifiez le destinataire et le contenu avant de continuer.</p></div></div>
-          <dl className="whatsapp-preview-details"><div><dt>Destinataire</dt><dd>{waTarget ? contacts[waTarget]?.name ?? 'Contact choisi' : 'Numéro manuel'}</dd></div><div><dt>Numéro</dt><dd>{waPreview.phone}</dd></div></dl>
-          <div className="whatsapp-preview-content"><span>Contenu exact</span><pre>{waPreview.message}</pre></div>
-          <div className="whatsapp-preview-actions"><button className="btn btn-primary" type="button" onClick={() => window.open(waPreview.url, '_blank', 'noopener,noreferrer')}>Ouvrir WhatsApp</button><button className="btn" type="button" onClick={() => setWaPreview(null)}>Annuler</button></div>
-          <p className="whatsapp-send-reminder">WhatsApp s’ouvrira avec le texte prérempli. Vous devez vérifier et envoyer le message dans WhatsApp; ORBIT AI ne l’envoie pas.</p>
-        </section>}
-      </section>
-
-      {future.length > 0 && <><h2 className="connectivity-section-title">Connecteurs à venir</h2><div className="connector-grid connector-grid-future">{future.map((connector) => <section className="card connector-card connector-card-future" key={connector.id}><div className="connector-card-heading"><span className="connector-icon" aria-hidden>◇</span><div><h2>{connector.name}</h2><span className="connector-state connector-state-development">À développer</span></div></div><p>{connector.description}</p><dl><div><dt>Protocole</dt><dd>{connector.protocol}</dd></div><div><dt>Tools disponibles</dt><dd>Aucun — intégration non implémentée</dd></div></dl></section>)}</div></>}
 
       {isDirector && canUseEmail && <section className="card connector-workbench">
         <h2>Boîte de réception</h2>
@@ -290,12 +222,15 @@ export function ConnectivityPage() {
           <button className="btn btn-primary" disabled={busy} onClick={() => void run(async () => { const result = await sendConnectorEmail({ ...pending.draft, confirmation: pending.confirmation }); setPending(null); setError('Email envoyé à ' + result.to + '.') })}>Confirmer et envoyer</button>
           <button className="btn" onClick={() => setPending(null)}>Annuler</button></div>}
       </section>}
+      </details>}
 
-      {isDirector && <section className="card connector-history"><div className="toolbar"><h2>Historique des exécutions et erreurs</h2><button className="btn" disabled={busy} onClick={() => void run(refresh)}>Actualiser</button></div>
+      {isDirector && <details className="card connector-history connectivity-collapsible">
+        <summary><span>Historique des exécutions et erreurs</span><small>{data.history.length} entrée(s)</small></summary>
+        <div className="toolbar"><span className="muted">Actions des connecteurs (sans contenu d’email ni secret).</span><button className="btn" disabled={busy} onClick={() => void run(refresh)}>Actualiser</button></div>
         {data.history.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Utilisateur</th><th>Connecteur / action</th><th>État</th><th>Erreur</th><th>Référence</th></tr></thead>
           <tbody>{data.history.map((entry) => <tr key={entry.correlation_id}><td>{entry.at ? new Date(entry.at).toLocaleString() : '—'}</td><td>{entry.user ?? '—'}</td><td>{entry.connector} · {entry.action}</td><td>{entry.status}</td><td>{entry.error ?? '—'}</td><td>{entry.correlation_id.slice(0, 8)}</td></tr>)}</tbody></table></div>
           : <p className="muted">Aucune exécution journalisée.</p>}
-      </section>}
+      </details>}
     </main>
   )
 }

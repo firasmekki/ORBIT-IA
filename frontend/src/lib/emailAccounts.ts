@@ -47,6 +47,70 @@ export function oauthOutcomeMessage(code: string | null, providerLabel?: string)
 
 export const PROVIDER_LABEL: Record<string, string> = { gmail: 'Gmail', outlook: 'Outlook', yahoo: 'Yahoo Mail' }
 
+export const PROVIDER_TITLE: Record<string, string> = {
+  gmail: 'Gmail / Google Workspace',
+  outlook: 'Outlook / Hotmail / Microsoft 365',
+  yahoo: 'Yahoo Mail',
+}
+
+export type Tone = 'ready' | 'progress' | 'ok' | 'warn' | 'error' | 'off'
+
+export interface ProviderLike {
+  provider: string
+  enabled: boolean
+  configured: boolean
+  pending: boolean
+  setup?: { settings: { name: string; ok: boolean }[] } | null
+}
+
+/** What a provider card shows, and whether its button may start OAuth. A
+ * provider that is not configured is never presented as connectable. */
+export function providerCard(p: ProviderLike, connectedCount: number): {
+  label: string; tone: Tone; canConnect: boolean; action: string; reason: string | null
+} {
+  const name = PROVIDER_LABEL[p.provider] ?? p.provider
+  const action = connectedCount > 0 ? `Ajouter un autre compte ${name}` : `Connecter un compte ${name}`
+  if (!p.enabled) {
+    return { label: 'Indisponible', tone: 'off', canConnect: false, action,
+      reason: 'Disponible lorsque Yahoo aura accordé à ORBIT l’accès développeur en lecture seule. Aucun mot de passe n’est demandé en attendant.' }
+  }
+  if (!p.configured) {
+    const missing = (p.setup?.settings ?? []).filter((s) => !s.ok).map((s) => s.name)
+    return { label: 'À configurer', tone: 'warn', canConnect: false, action,
+      reason: `Connexion pas encore activée sur ce serveur${missing.length ? ` : ${missing.join(', ')} à renseigner par l’administrateur` : ''}. Voir « Comment activer la connexion email ? ».` }
+  }
+  if (p.pending) return { label: 'Connexion en cours', tone: 'progress', canConnect: true, action, reason: null }
+  if (connectedCount > 0) {
+    return { label: `${connectedCount} compte${connectedCount > 1 ? 's' : ''} connecté${connectedCount > 1 ? 's' : ''}`, tone: 'ok', canConnect: true, action, reason: null }
+  }
+  return { label: 'Prêt à connecter', tone: 'ready', canConnect: true, action, reason: null }
+}
+
+/** The badge of one connected account, in plain words. */
+export function accountBadge(account: { status: string; is_enabled: boolean }): { label: string; tone: Tone; reconnect: boolean } {
+  if (!account.is_enabled) return { label: 'Désactivé', tone: 'off', reconnect: false }
+  switch (account.status) {
+    case 'connected': return { label: 'Connecté', tone: 'ok', reconnect: false }
+    case 'policy_blocked': return { label: 'Approbation administrateur requise', tone: 'warn', reconnect: true }
+    case 'authorization_required':
+    case 'token_expired_or_revoked': return { label: 'Reconnexion nécessaire', tone: 'warn', reconnect: true }
+    case 'temporary_error': return { label: 'Erreur', tone: 'error', reconnect: false }
+    default: return { label: EMAIL_STATUS_LABEL[account.status] ?? account.status, tone: 'error', reconnect: false }
+  }
+}
+
+/** OAuth binds the authorization to a cookie of the page's own address: it
+ * only comes back if ORBIT is opened on the same origin as the redirect URI. */
+export function originMismatch(redirectUri: string | null | undefined, currentOrigin: string): string | null {
+  if (!redirectUri) return null
+  try {
+    const expected = new URL(redirectUri).origin
+    return expected === currentOrigin ? null : expected
+  } catch {
+    return null
+  }
+}
+
 /** The display name when the provider gave one, otherwise the address - never a guess. */
 export function senderLabel(sender: { address: string; name: string | null } | null | undefined): string {
   if (!sender) return 'Expéditeur inconnu'

@@ -117,6 +117,16 @@ Détails :
 5. **Retour à l'interface** : `?email_oauth=<code>&provider=…` renvoie un code lisible
    par l'interface, sans aucun jeton ni message du fournisseur.
 
+**Ouvrez ORBIT sur la même adresse que l'URI de redirection.** Avec la valeur par défaut,
+c'est `http://localhost:8081`. Le cookie de liaison est propre à l'adresse de la page :
+une connexion lancée depuis `http://127.0.0.1:8081` ou depuis le serveur Vite
+(`:5173`) revient sur `localhost:8081` sans ce cookie, et se termine en
+`oauth_browser_mismatch`. La page Connectivité affiche un avertissement dans ce cas.
+
+La page Connectivité contient aussi l'aide « Comment activer la connexion email ? ».
+Elle affiche les URI de redirection exactes du serveur en cours d'exécution et, pour
+chaque variable requise, si elle est valide, sans jamais en montrer la valeur.
+
 ## Routes
 
 | Méthode | Route | Rôle |

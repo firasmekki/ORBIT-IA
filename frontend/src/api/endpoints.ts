@@ -479,6 +479,8 @@ export type EmailProviderStatus = {
   provider: EmailProviderId; label: string; configured: boolean; enabled: boolean; pending: boolean
   issues: string[]; status: string; permission: string
   capabilities: { deep_link: boolean; programmatic_revoke: boolean; threads: string }
+  /** Configuration help: exact callback URI and each required variable's validity - never a value. */
+  setup: { redirect_uri: string | null; settings: { name: string; ok: boolean }[]; authority: string | null }
 }
 export type EmailAccount = {
   id: string; provider: EmailProviderId; provider_label: string; email_address: string

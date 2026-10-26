@@ -136,3 +136,38 @@ def test_chat_persists_email_results_with_an_expiry(db, make_test_user, fake, mo
     assert out.message.email_results == {"type": "email_results", "items": [], "notices": []}
     stored = db.get(Message, out.message.id)
     assert stored.answer_mode == "email" and stored.email_results_expires_at > datetime.now(UTC)
+
+
+def test_provider_setup_help_shows_callback_and_variable_status_never_values(db, make_test_user, fake):
+    user = make_test_user(username="routes_setup", role="EMPLOYEE")
+    response = client_for(db, {"user": user}).get("/api/connectivity/email-providers")
+    body = response.json()
+    providers = {p["provider"]: p for p in body["providers"]}
+    assert providers["gmail"]["setup"]["redirect_uri"] == "http://localhost:8081/api/connectivity/gmail/callback"
+    assert providers["outlook"]["setup"]["redirect_uri"] == "http://localhost:8081/api/connectivity/outlook/callback"
+    assert providers["outlook"]["setup"]["authority"] == "common"
+    assert [s["name"] for s in providers["gmail"]["setup"]["settings"]] == [
+        "GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_OAUTH_REDIRECT_URI", "EMAIL_TOKEN_ENCRYPTION_KEY"]
+    assert all(s["ok"] for s in providers["gmail"]["setup"]["settings"])
+    from email_support import GMAIL_CLIENT, OUTLOOK_CLIENT, TEST_KEY
+    for value in (*SECRET_VALUES, TEST_KEY, GMAIL_CLIENT, OUTLOOK_CLIENT):
+        assert value not in response.text
+
+
+def test_missing_oauth_credentials_are_named_and_block_the_connect_button(db, make_test_user, monkeypatch):
+    from email_support import use_settings
+
+    use_settings(monkeypatch, gmail_oauth_client_id="", gmail_oauth_client_secret="", outlook_oauth_client_id="",
+                 outlook_oauth_client_secret="")
+    monkeypatch.setattr(email_accounts, "log_event", lambda **_: None)
+    user = make_test_user(username="routes_missing", role="EMPLOYEE")
+    client = client_for(db, {"user": user})
+    providers = {p["provider"]: p for p in client.get("/api/connectivity/email-providers").json()["providers"]}
+    for provider, missing in (("gmail", {"GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET"}),
+                              ("outlook", {"OUTLOOK_OAUTH_CLIENT_ID", "OUTLOOK_OAUTH_CLIENT_SECRET"})):
+        p = providers[provider]
+        assert p["configured"] is False and p["status"] == "config_required"
+        assert {s["name"] for s in p["setup"]["settings"] if not s["ok"]} == missing
+        start = client.post(f"/api/connectivity/email-accounts/{provider}/oauth/start")
+        assert start.status_code == 503 and "Configuration OAuth" in start.json()["detail"]
+        assert "set-cookie" not in start.headers
