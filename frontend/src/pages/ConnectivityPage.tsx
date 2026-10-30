@@ -1,236 +1,89 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import {
-  connectivityOverview, adminDeleteEmailPassword, adminSetEmailPassword, adminTestEmailConnector,
-  adminUpdateEmailConnector, prepareConnectorEmail, readConnectorEmail, searchConnectorEmails,
-  sendConnectorEmail, type ConnectivitySnapshot, type EmailHit,
-} from '../api/endpoints'
+import { useEffect, useState } from 'react'
+import { connectivityOverview, type ConnectivitySnapshot } from '../api/endpoints'
 import { EmailAccountsPanel } from '../components/EmailAccountsPanel'
+import { Disclosure } from '../components/Disclosure'
+import { IconSearch } from '../components/Icons'
 import { WebSearchPanel } from '../components/WebSearchPanel'
-import { IconMail } from '../components/Icons'
 import { useAuth } from '../context/AuthContext'
+import { historyStatus, isRetiredSharedConnectorEntry, webSearchState } from '../lib/emailAccounts'
 
-const STATE_LABEL: Record<string, string> = {
-  not_configured: 'Non configuré', connected: 'Connecté', configured: 'Configuré, à tester',
-  disabled: 'Désactivé', connection_error: 'Erreur de connexion', auth_expired: 'Authentification expirée',
-  development: 'À développer',
-}
-const ROLES = ['DIRECTOR', 'HR', 'ACCOUNTANT', 'DEVELOPER', 'EMPLOYEE']
-const TOOL_LABELS: Record<string, string> = {
-  search_emails: 'Rechercher des emails', read_email: 'Lire un email', draft_email: 'Préparer un brouillon',
-}
-const EMAIL_PERMISSION_GROUPS = [
-  { key: 'search_emails', title: 'Rechercher des emails', description: 'Autorise la recherche et le filtrage des messages.' },
-  { key: 'read_email', title: 'Lire un email', description: 'Autorise la consultation du contenu d’un message sélectionné.' },
-  { key: 'draft_email', title: 'Préparer un brouillon', description: 'Autorise la préparation d’un message sans l’envoyer.' },
-  { key: 'send_email', title: 'Envoyer après confirmation explicite', description: 'Autorise l’envoi uniquement après confirmation du destinataire et du contenu exact.' },
-] as const
-type Draft = { to: string; subject: string; body: string }
-
+/** Connectivité: 1. the user's mailboxes (main task), 2. external services
+ * actually available (web search), 3. Director-only execution history,
+ * collapsed by default. No server setup is shown here (see Administration). */
 export function ConnectivityPage() {
   const { user } = useAuth()
   const [data, setData] = useState<ConnectivitySnapshot | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [configOpen, setConfigOpen] = useState(false)
-  const [webOpen, setWebOpen] = useState(false)
-  const [password, setPassword] = useState('')
-  const [filters, setFilters] = useState({ from: '', to: '', subject: '', since: '', before: '' })
-  const [hits, setHits] = useState<EmailHit[]>([])
-  const [selected, setSelected] = useState<Record<string, unknown> | null>(null)
-  const [draft, setDraft] = useState<Draft>({ to: '', subject: '', body: '' })
-  const [pending, setPending] = useState<{ confirmation: string; draft: Draft } | null>(null)
-  const [success, setSuccess] = useState<string | null>(null)
-
-  async function refresh() { setData(await connectivityOverview()) }
-  useEffect(() => { void refresh().catch((e) => setError(e instanceof Error ? e.message : 'Connectivité indisponible.')) }, [])
-
-  async function run<T>(action: () => Promise<T>, after?: (value: T) => void) {
-    setBusy(true); setError(null); setSuccess(null)
-    try { const result = await action(); after?.(result) }
-    catch (e) { setError(e instanceof Error ? e.message : 'Action impossible.') }
-    finally { setBusy(false) }
+  const [refreshing, setRefreshing] = useState(false)
+  async function refresh() {
+    setRefreshing(true)
+    setError(null)
+    try { setData(await connectivityOverview()) }
+    catch (e) { setError(e instanceof Error ? e.message : 'Connectivité indisponible.') }
+    finally { setRefreshing(false) }
   }
+  useEffect(() => { void refresh() }, [])
 
-  if (!data) return <main className="page"><div className="page-header"><h1>Connectivité</h1></div>{error ? <div className="error-banner">{error}</div> : <p>Chargement…</p>}</main>
+  const header = <div className="page-header connectivity-page-header">
+    <div><h1>Connectivité</h1><p>Vos comptes email en lecture seule et les services externes utilisés par l’assistant.</p></div>
+  </div>
+  const loadError = error && <div className="connectivity-load-error" role="alert"><p>{error}</p>
+    <button className="btn" type="button" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Actualisation…' : 'Réessayer'}</button></div>
 
-  const email = data.email
-  const isDirector = user?.role === 'DIRECTOR'
-  const emailCard = data.connectors.find((item) => item.id === 'email_imap')
-  // Personal mailboxes (Gmail, Outlook, Yahoo) are EmailAccountsPanel; WhatsApp
-  // and the not-yet-built connectors are no longer listed on this page (their
-  // routes are unchanged).
-  const webCard = data.connectors.find((item) => item.id === 'web_search')
-  const emailReady = email.enabled && ['configured', 'connected'].includes(email.state)
-  const canUseEmail = emailReady && Boolean(user && email.tool_roles.search_emails?.includes(user.role))
-  const canReadEmail = emailReady && Boolean(user && email.tool_roles.read_email?.includes(user.role))
-  const canSendEmail = emailReady && email.tools.draft_email
-    && Boolean(user && email.tool_roles.draft_email?.includes(user.role) && email.send_roles.includes(user.role))
-
-  function saveEmail(e: FormEvent) {
-    e.preventDefault()
-    void run(async () => {
-      await adminUpdateEmailConnector({
-        enabled: email.enabled, imap_host: email.imap_host, imap_port: email.imap_port, imap_ssl: email.imap_ssl,
-        smtp_host: email.smtp_host, smtp_port: email.smtp_port, smtp_ssl: email.smtp_ssl,
-        username: email.username, mailbox: email.mailbox, allowed_roles: email.allowed_roles,
-        tool_roles: email.tool_roles, send_roles: email.send_roles, tools: email.tools,
-      })
-      if (password.trim()) await adminSetEmailPassword(password)
-      setPassword('')
-      setConfigOpen(false)
-      await refresh()
-      setSuccess('Configuration Email enregistrée.')
-    })
-  }
-
+  const webCard = data?.connectors.find((item) => item.id === 'web_search')
+  const web = webCard ? webSearchState(webCard.state) : null
+  const webError = webCard && (webCard.error || (webCard.last_status?.error ? String(webCard.last_status.error) : null))
   return (
-    <main className="page connectivity-page">
-      <div className="page-header"><h1>Connectivité</h1><p>Connectez vos boîtes email personnelles et gérez les services externes utilisés par l’assistant.</p></div>
-      {error && <div className="error-banner" role="alert">{error}</div>}
-      {success && <div className="success-banner" role="status">{success}</div>}
+    <main className="page connectivity-page" aria-busy={refreshing}>
+      {header}
+      {loadError}
       <EmailAccountsPanel />
-      {webCard && <section className="card connectivity-compact" aria-labelledby="web-search-title">
-        <div className="connectivity-compact-main">
-          <span className="connector-icon" aria-hidden>⌕</span>
-          <div>
-            <h2 id="web-search-title">{webCard.name}</h2>
-            <p>Recherche d’informations récentes sur Internet, déclenchée par l’assistant selon les réglages de l’administrateur.</p>
-            {(webCard.error || Boolean(webCard.last_status?.error)) && <p className="connector-error">{webCard.error ?? String(webCard.last_status?.error)}</p>}
+
+      <section className="connectivity-section" aria-labelledby="connectivity-services-title">
+        <h2 className="connectivity-section-title" id="connectivity-services-title">Services externes</h2>
+        {!data && !error && <p className="muted" role="status">Chargement des services…</p>}
+        {data && !webCard && <p className="muted">Aucun service externe n’est disponible.</p>}
+        {webCard && web && <Disclosure className="connectivity-web" title={webCard.name} icon={<IconSearch size={18} />}
+          summary={<>
+            <p>Recherche d’informations récentes sur Internet, utilisée par l’assistant selon les réglages de l’administrateur.</p>
+            {webError && <p className="connector-error">{webError}</p>}
+          </>}
+          status={<span className={`email-pill tone-${web.tone}`}>{web.label}</span>}
+          labels={{ open: 'Configurer', close: 'Réduire' }} canToggle={user?.role === 'DIRECTOR'}>
+          <WebSearchPanel embedded />
+        </Disclosure>}
+      </section>
+
+      {user?.role === 'DIRECTOR' && data && <section className="connectivity-section" aria-label="Historique">
+        <Disclosure className="connector-history" title="Historique des exécutions et erreurs"
+          summary={<p>{data.history.length} entrée(s) récentes · actions des connecteurs, sans contenu d’email ni secret.</p>}>
+          <div className="connector-history-toolbar">
+            <button className="btn btn-sm" type="button" disabled={refreshing} onClick={() => void refresh()}>Actualiser</button>
           </div>
-        </div>
-        <div className="connectivity-compact-side">
-          <span className={'connector-state connector-state-' + webCard.state}>{STATE_LABEL[webCard.state] ?? webCard.state}</span>
-          {isDirector && <button className="btn" onClick={() => setWebOpen((v) => !v)}>{webOpen ? 'Fermer' : 'Configurer'}</button>}
-        </div>
+          {data.history.length ? <div className="table-wrap connector-history-wrap"><table className="data-table connector-history-table">
+            <caption className="sr-only">Historique des actions de connectivité</caption>
+            <thead><tr><th scope="col">Date</th><th scope="col">Utilisateur</th><th scope="col">Connecteur</th><th scope="col">Action</th>
+              <th scope="col">État</th><th scope="col">Erreur</th><th scope="col">Référence</th></tr></thead>
+            <tbody>{data.history.map((entry) => {
+              const status = historyStatus(entry.status)
+              const retired = isRetiredSharedConnectorEntry(entry)
+              return <tr key={entry.correlation_id} className={retired ? 'is-retired' : undefined}>
+                <td className="nowrap">{entry.at ? new Date(entry.at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }) : '—'}</td>
+                <td>{entry.user ?? '—'}</td>
+                <td>{retired
+                  ? <span className="connector-history-retired">Ancien connecteur email partagé <span className="email-pill tone-neutral"
+                      title="Ancien connecteur partagé retiré : entrée conservée pour l’historique uniquement">Historique · retiré</span></span>
+                  : entry.connector ?? '—'}</td>
+                <td><code className="connector-history-action">{entry.action}</code></td>
+                <td><span className={`connectivity-history-status status-${entry.status.toLowerCase()}`}>
+                  <span aria-hidden="true">{status.icon}</span> {status.label}</span></td>
+                <td>{entry.error ?? '—'}</td>
+                <td><code>{entry.correlation_id.slice(0, 8)}</code></td>
+              </tr>
+            })}</tbody></table></div>
+            : <p className="muted">Aucune exécution journalisée.</p>}
+        </Disclosure>
       </section>}
-      {isDirector && webOpen && <section className="connector-config"><WebSearchPanel /></section>}
-
-      {isDirector && emailCard && <details className="card connectivity-collapsible connectivity-admin">
-        <summary>
-          <span>Connecteur email partagé — Administration</span>
-          <span className={'connector-state connector-state-' + emailCard.state}>{STATE_LABEL[emailCard.state] ?? emailCard.state}</span>
-        </summary>
-        <p className="muted">Boîte IMAP/SMTP unique, configurée par l’administrateur et utilisée selon les rôles. Elle est distincte des comptes email personnels ci-dessus.</p>
-        <dl className="connectivity-admin-facts"><div><dt>Protocole</dt><dd>{emailCard.protocol}</dd></div>
-          <div><dt>Outils</dt><dd>{emailCard.tools.length ? emailCard.tools.join(', ') : 'Aucun'}</dd></div>
-          <div><dt>Permissions</dt><dd>{emailCard.permissions.length ? emailCard.permissions.join(', ') : 'Aucune'}</dd></div></dl>
-        {emailCard.error && <p className="connector-error">{emailCard.error}</p>}
-        {Boolean(emailCard.last_status?.error) && <p className="connector-error">{String(emailCard.last_status?.error)}</p>}
-        <div className="connector-actions">
-          <button className="btn btn-primary" onClick={() => setConfigOpen((v) => !v)}>Configurer</button>
-          <button className="btn" disabled={busy} onClick={() => void run(async () => { await adminTestEmailConnector(); await refresh() })}>Tester la connexion</button>
-          <button className="btn" disabled={busy || (!email.credentials_configured && !email.enabled)} onClick={() => void run(async () => { await adminUpdateEmailConnector({ enabled: !email.enabled }); await refresh() })}>{email.enabled ? 'Désactiver' : 'Activer'}</button>
-          <button className="btn" disabled={busy || !email.credentials_configured} onClick={() => void run(adminDeleteEmailPassword, () => { void refresh() })}>Révoquer</button>
-        </div>
-        {email.last_status?.checked_at && <small>Dernière vérification : {new Date(email.last_status.checked_at).toLocaleString()}</small>}
-      {isDirector && configOpen && <section className="card connector-config">
-        <form onSubmit={saveEmail}>
-          <header className="connector-config-header">
-            <div className="connector-config-title">
-              <span className="connector-config-icon" aria-hidden="true"><IconMail size={22} /></span>
-              <div><h2>Compte Email générique IMAP / SMTP</h2><p>Configurez la réception, l’envoi et les accès de l’assistant.</p></div>
-            </div>
-            <div className="connector-config-header-actions">
-              <span className={'connector-state connector-state-' + email.state}>{STATE_LABEL[email.state] ?? email.state}</span>
-              <button className="btn connector-close" type="button" aria-label="Fermer la configuration Email" onClick={() => setConfigOpen(false)}>Fermer</button>
-            </div>
-          </header>
-          <p className="connector-config-intro">Boîte partagée IMAP/SMTP gérée par l’administrateur, distincte des comptes personnels. Pour un compte Gmail ou Outlook personnel, utilisez la section « Comptes email connectés » (OAuth, lecture seule) ; aucun mot de passe Gmail ou Microsoft n’est demandé ici.</p>
-
-          <section className="connector-form-section" aria-labelledby="connector-connection-title">
-            <div className="connector-section-heading"><div><h3 id="connector-connection-title">Paramètres de connexion</h3><p>Renseignez les serveurs fournis par votre service de messagerie.</p></div></div>
-            <div className="connector-settings-grid">
-              <section className="connector-settings-group" aria-labelledby="connector-imap-title">
-                <div className="connector-settings-heading"><span className="connector-settings-kicker">RÉCEPTION</span><h4 id="connector-imap-title">IMAP</h4><p>Accès aux messages de la boîte.</p></div>
-                <div className="connector-fields-grid">
-                  <label>Serveur IMAP<input className="input" required value={email.imap_host} onChange={(e) => setData({ ...data, email: { ...email, imap_host: e.target.value } })} placeholder="imap.example.com" autoComplete="off" /></label>
-                  <label>Port IMAP<input className="input" type="number" min={1} max={65535} required value={email.imap_port} onChange={(e) => setData({ ...data, email: { ...email, imap_port: Number(e.target.value) } })} /></label>
-                  <label>Adresse du compte<input className="input" type="email" required value={email.username} onChange={(e) => setData({ ...data, email: { ...email, username: e.target.value } })} placeholder="nom@entreprise.com" autoComplete="username" /></label>
-                  <label>Dossier IMAP<input className="input" value={email.mailbox} onChange={(e) => setData({ ...data, email: { ...email, mailbox: e.target.value } })} placeholder="INBOX" /></label>
-                </div>
-                <label className="connector-toggle"><input type="checkbox" checked={email.imap_ssl} onChange={(e) => setData({ ...data, email: { ...email, imap_ssl: e.target.checked } })} /><span><strong>Utiliser SSL/TLS</strong><small>Connexion chiffrée dès l’ouverture de la session IMAP.</small></span></label>
-              </section>
-
-              <section className="connector-settings-group" aria-labelledby="connector-smtp-title">
-                <div className="connector-settings-heading"><span className="connector-settings-kicker">ENVOI</span><h4 id="connector-smtp-title">SMTP</h4><p>Connexion au serveur de messagerie sortant.</p></div>
-                <div className="connector-fields-grid">
-                  <label>Serveur SMTP<input className="input" required value={email.smtp_host} onChange={(e) => setData({ ...data, email: { ...email, smtp_host: e.target.value } })} placeholder="smtp.example.com" autoComplete="off" /></label>
-                  <label>Port SMTP<input className="input" type="number" min={1} max={65535} required value={email.smtp_port} onChange={(e) => setData({ ...data, email: { ...email, smtp_port: Number(e.target.value) } })} /></label>
-                  <label className="connector-field-wide">Mot de passe ou mot de passe d’application<input className="input" type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder={email.credentials_configured ? 'Déjà enregistré (non affiché)' : 'Saisir le secret'} /><small>Le secret existant reste masqué. Laissez ce champ vide pour le conserver.</small></label>
-                </div>
-                <label className="connector-toggle"><input type="checkbox" checked={email.smtp_ssl} onChange={(e) => setData({ ...data, email: { ...email, smtp_ssl: e.target.checked } })} /><span><strong>Utiliser SSL/TLS</strong><small>Désactivez cette option pour utiliser STARTTLS, généralement sur le port 587.</small></span></label>
-              </section>
-            </div>
-            <label className="connector-enabled-toggle"><input type="checkbox" checked={email.enabled} onChange={(e) => setData({ ...data, email: { ...email, enabled: e.target.checked } })} /><span><strong>Activer le connecteur Email</strong><small>Les outils restent soumis aux autorisations ci-dessous.</small></span></label>
-          </section>
-
-          <section className="connector-form-section" aria-labelledby="connector-permissions-title">
-            <div className="connector-section-heading"><div><h3 id="connector-permissions-title">Permissions de l’assistant</h3><p>Attribuez séparément les droits de recherche, lecture, rédaction et envoi.</p></div></div>
-            <div className="connector-permission-grid">
-              {EMAIL_PERMISSION_GROUPS.map((group) => {
-                const allowed = group.key === 'send_email' ? email.send_roles : (email.tool_roles[group.key] ?? [])
-                return <fieldset className="connector-permission-card" key={group.key}>
-                  <legend>{group.title}</legend><p>{group.description}</p>
-                  <div className="connector-role-list" role="group" aria-label={`Rôles autorisés : ${group.title}`}>
-                    {ROLES.map((role) => <label className="connector-role-option" key={role}><input type="checkbox" checked={allowed.includes(role)} onChange={(e) => {
-                      const next = e.target.checked ? [...allowed, role] : allowed.filter((item) => item !== role)
-                      if (group.key === 'send_email') setData({ ...data, email: { ...email, send_roles: next } })
-                      else setData({ ...data, email: { ...email, tool_roles: { ...email.tool_roles, [group.key]: next } } })
-                    }} /><span>{role}</span></label>)}
-                  </div>
-                </fieldset>
-              })}
-            </div>
-          </section>
-
-          <section className="connector-form-section" aria-labelledby="connector-tools-title">
-            <div className="connector-section-heading"><div><h3 id="connector-tools-title">Outils accessibles au modèle local</h3><p>Choisissez les actions que le modèle peut proposer pendant une conversation.</p></div></div>
-            <div className="connector-tool-list">{Object.entries(TOOL_LABELS).map(([name, label]) => <label className="connector-tool-option" key={name}><input type="checkbox" checked={email.tools[name] ?? false} onChange={(e) => setData({ ...data, email: { ...email, tools: { ...email.tools, [name]: e.target.checked } } })} /><span>{label}</span></label>)}</div>
-            <p className="connector-security-note">L’envoi n’est pas un outil autonome : il exige une confirmation distincte du destinataire et du contenu exact.</p>
-          </section>
-
-          <footer className="connector-form-footer">
-            <span>Les modifications ne sont enregistrées qu’après validation.</span>
-            <button className="btn btn-primary" disabled={busy} type="submit">{busy ? 'Enregistrement…' : 'Enregistrer la configuration'}</button>
-          </footer>
-        </form>
-      </section>}
-
-      {isDirector && canUseEmail && <section className="card connector-workbench">
-        <h2>Boîte de réception</h2>
-        <form className="connector-search-form" onSubmit={(e) => { e.preventDefault(); void run(async () => { const result = await searchConnectorEmails(filters); setHits(result.messages); setSelected(null) }) }}>
-          <input className="input" aria-label="Expéditeur" placeholder="Expéditeur" value={filters.from} onChange={(e) => setFilters({ ...filters, from: e.target.value })} />
-          <input className="input" aria-label="Destinataire" placeholder="Destinataire" value={filters.to} onChange={(e) => setFilters({ ...filters, to: e.target.value })} />
-          <input className="input" aria-label="Sujet" placeholder="Sujet" value={filters.subject} onChange={(e) => setFilters({ ...filters, subject: e.target.value })} />
-          <input className="input" aria-label="Depuis le" type="date" value={filters.since} onChange={(e) => setFilters({ ...filters, since: e.target.value })} />
-          <input className="input" aria-label="Jusqu’au" type="date" value={filters.before} onChange={(e) => setFilters({ ...filters, before: e.target.value })} />
-          <button className="btn btn-primary" disabled={busy}>Rechercher</button>
-        </form>
-        {hits.length > 0 && <div className="connector-mail-list">{hits.map((hit) => <button className="connector-mail-row" key={hit.uid} disabled={!canReadEmail} title={canReadEmail ? 'Lire cet email' : 'Votre rôle ne permet pas la lecture du contenu'} onClick={() => void run(async () => setSelected(await readConnectorEmail(hit.uid)))}><strong>{hit.subject || '(sans objet)'}</strong><span>{hit.from} → {hit.to}</span><time>{hit.date}</time></button>)}</div>}
-        {selected && <article className="connector-mail-reader"><h3>{String(selected.subject ?? '')}</h3><p>{String(selected.from ?? '')} → {String(selected.to ?? '')} · {String(selected.date ?? '')}</p><pre>{String(selected.body ?? '')}</pre>{Array.isArray(selected.attachments) && <p>Pièces jointes : {selected.attachments.join(', ') || 'aucune'}</p>}</article>}
-      </section>}
-
-      {isDirector && canSendEmail && <section className="card connector-workbench">
-        <h2>Préparer un email</h2>
-        <form className="connector-draft-form" onSubmit={(e) => { e.preventDefault(); void run(async () => { const result = await prepareConnectorEmail(draft); setPending({ confirmation: result.confirmation, draft: result.draft }) }) }}>
-          <label>Destinataire<input className="input" type="email" required value={draft.to} onChange={(e) => setDraft({ ...draft, to: e.target.value })} /></label>
-          <label>Objet<input className="input" required value={draft.subject} onChange={(e) => setDraft({ ...draft, subject: e.target.value })} /></label>
-          <label>Message<textarea className="input" rows={6} required value={draft.body} onChange={(e) => setDraft({ ...draft, body: e.target.value })} /></label>
-          <button className="btn" disabled={busy}>Préparer et vérifier</button>
-        </form>
-        {pending && <div className="connector-confirm"><h3>Confirmez l’envoi de ce contenu exact</h3><p><strong>À :</strong> {pending.draft.to}<br /><strong>Objet :</strong> {pending.draft.subject}</p><pre>{pending.draft.body}</pre>
-          <button className="btn btn-primary" disabled={busy} onClick={() => void run(async () => { const result = await sendConnectorEmail({ ...pending.draft, confirmation: pending.confirmation }); setPending(null); setError('Email envoyé à ' + result.to + '.') })}>Confirmer et envoyer</button>
-          <button className="btn" onClick={() => setPending(null)}>Annuler</button></div>}
-      </section>}
-      </details>}
-
-      {isDirector && <details className="card connector-history connectivity-collapsible">
-        <summary><span>Historique des exécutions et erreurs</span><small>{data.history.length} entrée(s)</small></summary>
-        <div className="toolbar"><span className="muted">Actions des connecteurs (sans contenu d’email ni secret).</span><button className="btn" disabled={busy} onClick={() => void run(refresh)}>Actualiser</button></div>
-        {data.history.length ? <div className="table-wrap"><table className="data-table"><thead><tr><th>Date</th><th>Utilisateur</th><th>Connecteur / action</th><th>État</th><th>Erreur</th><th>Référence</th></tr></thead>
-          <tbody>{data.history.map((entry) => <tr key={entry.correlation_id}><td>{entry.at ? new Date(entry.at).toLocaleString() : '—'}</td><td>{entry.user ?? '—'}</td><td>{entry.connector} · {entry.action}</td><td>{entry.status}</td><td>{entry.error ?? '—'}</td><td>{entry.correlation_id.slice(0, 8)}</td></tr>)}</tbody></table></div>
-          : <p className="muted">Aucune exécution journalisée.</p>}
-      </details>}
     </main>
   )
 }

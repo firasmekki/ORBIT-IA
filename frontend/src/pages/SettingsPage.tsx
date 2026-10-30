@@ -1,10 +1,51 @@
 import { useState, type FormEvent } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { updateMe } from '../api/endpoints'
 import { useAuth } from '../context/AuthContext'
 import { RoleBadge } from '../components/Badges'
+import { EmailIntegrationsPanel } from '../components/EmailIntegrationsPanel'
 import { IconLock } from '../components/Icons'
 
+const INTEGRATIONS_HASH = '#integrations'
+
+/** Paramètres: "Mon compte" for everyone; "Intégrations" (#integrations) for
+ * the Director only - for other roles the tab does not exist and the
+ * administration component is never mounted (no administration request). */
 export function SettingsPage() {
+  const { user } = useAuth()
+  const location = useLocation()
+  const navigate = useNavigate()
+  if (!user) return null
+  const director = user.role === 'DIRECTOR'
+  const wantsIntegrations = location.hash === INTEGRATIONS_HASH
+  const tab = director && wantsIntegrations ? 'integrations' : 'account'
+
+  return (
+    <div className="page settings-page">
+      <div className="page-header">
+        <h1>Paramètres</h1>
+        <p>{director
+          ? 'Vos informations personnelles et la configuration des intégrations du serveur.'
+          : 'Gérez vos informations personnelles et votre mot de passe. Le rôle et les accès sont gérés par le Directeur.'}</p>
+      </div>
+      {director && <div className="settings-tabs" role="tablist" aria-label="Sections des paramètres">
+        <button type="button" role="tab" id="settings-tab-account" aria-selected={tab === 'account'} aria-controls="settings-panel-account"
+          className={`settings-tab${tab === 'account' ? ' is-active' : ''}`} onClick={() => navigate({ hash: '' })}>Mon compte</button>
+        <button type="button" role="tab" id="settings-tab-integrations" aria-selected={tab === 'integrations'} aria-controls="settings-panel-integrations"
+          className={`settings-tab${tab === 'integrations' ? ' is-active' : ''}`} onClick={() => navigate({ hash: INTEGRATIONS_HASH })}>Intégrations</button>
+      </div>}
+      {!director && wantsIntegrations && <div className="hint-banner" role="note">
+        La section Intégrations est réservée au rôle Directeur.</div>}
+      {tab === 'integrations'
+        ? <div role="tabpanel" id="settings-panel-integrations" aria-labelledby="settings-tab-integrations"><EmailIntegrationsPanel /></div>
+        : <div role={director ? 'tabpanel' : undefined} id="settings-panel-account" aria-labelledby={director ? 'settings-tab-account' : undefined}>
+          <AccountSettings />
+        </div>}
+    </div>
+  )
+}
+
+function AccountSettings() {
   const { user, refreshUser } = useAuth()
   const [fullName, setFullName] = useState(user?.full_name ?? '')
   const [email, setEmail] = useState(user?.email ?? '')
@@ -54,12 +95,7 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="page">
-      <div className="page-header">
-        <h1>Paramètres</h1>
-        <p>Gérez vos informations personnelles et votre mot de passe. Le rôle et les accès sont gérés par le Directeur.</p>
-      </div>
-
+    <>
       <div className="card card-pad" style={{ marginBottom: 20, maxWidth: 480 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 16 }}>
           <h3 style={{ margin: 0 }}>Profil</h3>
@@ -116,6 +152,6 @@ export function SettingsPage() {
           </button>
         </form>
       </div>
-    </div>
+    </>
   )
 }
