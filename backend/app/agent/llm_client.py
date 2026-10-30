@@ -21,11 +21,12 @@ messages are passed through with their roles intact.
 import json
 import logging
 import time
+from urllib.parse import urlsplit
 
 import httpx
 
 from app.core.config import get_settings
-from app.agent.model_provider import OpenAICompatibleProvider
+from app.agent.model_provider import OpenAICompatibleProvider, PinnedGatewayTransport, approved_docker_gateway
 
 settings = get_settings()
 logger = logging.getLogger("orbitia.llm")
@@ -197,6 +198,58 @@ async def complete_json(messages: list[dict], schema: dict, *, max_tokens: int =
     except json.JSONDecodeError as exc:
         logger.error("LLM returned invalid JSON despite the schema (%d chars)", len(content))
         raise LLMServiceError(LLM_ERROR_MESSAGE, "invalid") from exc
+
+
+async def complete_email_json(messages: list[dict], schema: dict, *, max_tokens: int = 256) -> dict:
+    """Verify the pinned local Qwen endpoint immediately before each email summary."""
+    expected_model = "Qwen3-30B-A3B-Instruct-2507"
+    try:
+        # Snapshot mutable runtime settings before the asynchronous DNS/mapping
+        # check, then use only this snapshot for both model check and generation.
+        base_url = str(settings.llm_base_url)
+        configured_model = str(settings.llm_model_name)
+        api_key = str(settings.llm_api_key)
+        timeout_seconds = float(settings.llm_timeout_seconds)
+        parsed = urlsplit(base_url)
+        valid = (parsed.scheme == "http" and parsed.hostname == "host.docker.internal" and parsed.port == 8096
+                 and parsed.username is None and parsed.password is None and parsed.path in ("", "/")
+                 and not parsed.query and not parsed.fragment and configured_model == expected_model)
+        if not valid:
+            raise RuntimeError("unapproved endpoint")
+        gateway = await __import__("asyncio").to_thread(approved_docker_gateway, parsed.hostname, parsed.port)
+    except Exception as exc:
+        _remember_failure("unreachable")
+        raise LLMServiceError(LLM_UNAVAILABLE_MESSAGE, "unreachable") from exc
+
+    # Snapshot endpoint/model once. The same client, hostname and pinned IP
+    # serve both the identity check and generation; redirects and env proxies
+    # are disabled. This establishes endpoint routing, not cryptographic model identity.
+    provider = OpenAICompatibleProvider(base_url, expected_model, api_key, timeout_seconds)
+    transport = PinnedGatewayTransport(parsed.hostname, parsed.port, gateway)
+    async with httpx.AsyncClient(timeout=timeout_seconds, headers=provider.headers,
+                                 transport=transport, trust_env=False, follow_redirects=False) as client:
+        try:
+            models = await provider.models(client=client)
+            body = models.json() if models.status_code == 200 else None
+            model_ids = [item.get("id") for item in body.get("data", []) if isinstance(item, dict)] if isinstance(body, dict) else []
+            if expected_model not in model_ids:
+                raise LLMServiceError(LLM_UNAVAILABLE_MESSAGE, "misconfigured")
+            payload = {"messages": to_qwen_messages(messages), "temperature": 0.0,
+                       "max_tokens": max_tokens, "response_format": {"type": "json_object", "schema": schema}}
+            response = await provider.chat(payload, client=client)
+            if response.status_code >= 400:
+                raise LLMServiceError(LLM_ERROR_MESSAGE, "server_error")
+            content = response.json()["choices"][0]["message"].get("content") or ""
+            result = json.loads(content)
+            if not isinstance(result, dict):
+                raise ValueError("model did not return an object")
+            _clear_failure()
+            return result
+        except LLMServiceError:
+            raise
+        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+            _remember_failure("invalid" if isinstance(exc, (ValueError, KeyError, IndexError, TypeError)) else "unreachable")
+            raise LLMServiceError(LLM_UNAVAILABLE_MESSAGE, "unreachable") from exc
 
 
 async def get_llm_status() -> dict:
