@@ -1,6 +1,5 @@
 """One public registry for connector status, tools and permission summaries."""
 
-from app.connectivity.email import public_config
 from app.connectivity.email_accounts.service import provider_issues
 from app.websearch.config import load_config, make_provider
 from app.websearch.providers import PROVIDERS
@@ -60,8 +59,6 @@ def list_connectors(db):
         "configured"
     )
     webtools = ["web_search", "fetch_web_pages"] if web.enabled and web_ok else []
-    mail = public_config(db)
-    mail_state = mail["state"]
     connectors = [
         {"id": "web_search", "name": "Recherche Web", "category": "Recherche", "protocol": PROVIDERS.get(web.provider, web.provider),
          "description": "Recherche Brave existante, respect des réglages administrateur, du cache et des quotas.",
@@ -69,13 +66,6 @@ def list_connectors(db):
          "permissions": ["read"] if webtools else [],
          "error": (reason if not web_ok and web.enabled else web_status.get("error") if connection not in (None, "connected") else None),
          "configured": web_ok, "trigger": web.trigger, "last_status": web_status or None},
-        {"id": "email_imap", "name": "Email IMAP / SMTP", "category": "Email", "protocol": "IMAP + SMTP (TLS)",
-         "description": "Boîte générique ; recherche et lecture, brouillon. L'envoi passe par une confirmation séparée.",
-         "state": mail_state, "enabled": mail["enabled"], "provider": "imap_smtp",
-         "tools": [name for name, active in mail["tools"].items() if active] if mail_state in ("configured", "connected") and mail["enabled"] else [],
-         "permissions": ([f"{tool}: {r}" for tool, roles in mail["tool_roles"].items() for r in roles]
-                         + [f"envoi après confirmation: {r}" for r in mail["send_roles"]]),
-         "configured": mail["state"] == "configured", "last_status": mail["last_status"]},
         *(_personal_mailbox(*card) for card in PERSONAL_MAILBOXES),
         *FUTURE_CONNECTORS,
     ]
