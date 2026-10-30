@@ -4,6 +4,7 @@ from app.models.audit import AuditLog
 from app.models.chat import Conversation, Message
 from app.models.document import Document, DocumentChunk
 from app.models.email_connection import EmailConnection, EmailOAuthState
+from app.models.email_access import EmailAccessGrant, EmailAccountSharing, EmailAccessSuspension
 from app.models.finance import FinancialRecord
 from app.models.runtime_setting import RuntimeSetting
 from app.models.source_file import SourceFile
@@ -20,6 +21,9 @@ __all__ = [
     "DocumentChunk",
     "EmailConnection",
     "EmailOAuthState",
+    "EmailAccessGrant",
+    "EmailAccountSharing",
+    "EmailAccessSuspension",
     "FinancialRecord",
     "RestrictedFolder",
     "RuntimeSetting",

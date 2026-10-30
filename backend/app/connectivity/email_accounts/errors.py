@@ -39,6 +39,13 @@ ERRORS: dict[str, tuple[str, str | None, str]] = {
     "invalid_request": ("Requête", None, "Requête invalide."),
     "account_not_found": ("Compte", None, "Compte email introuvable."),
     "account_disabled": ("Compte", None, "Ce compte email est désactivé."),
+    "imap_authentication_failed": ("Identifiants IMAP", "authorization_required", "Le serveur IMAP a refusé les identifiants."),
+    "imap_tls_failed": ("Connexion TLS", "temporary_error", "La connexion TLS au serveur IMAP a échoué."),
+    "imap_host_blocked": ("Serveur IMAP", None, "Cette destination réseau n’est pas autorisée."),
+    "imap_invalid_request": ("Paramètres IMAP", None, "Vérifiez le serveur, le port et les paramètres du compte, ou retirez les caractères de contrôle de la recherche."),
+    "imap_charset_unsupported": ("Recherche IMAP", None, "Ce serveur IMAP ne prend pas en charge la recherche avec ces caractères (UTF-8)."),
+    "imap_unavailable": ("Serveur IMAP", "temporary_error", "Le serveur IMAP est inaccessible ou a refusé la demande."),
+    "imap_config_required": ("Configuration IMAP", "config_required", "L’administrateur doit configurer la clé de chiffrement des comptes email."),
 }
 
 

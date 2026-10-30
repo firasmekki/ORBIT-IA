@@ -21,6 +21,7 @@ from sqlalchemy.engine import Connection, Engine
 
 from app.core.config import Settings
 from app.core.database import Base
+from app.models.email_access import EmailAccessSuspension  # noqa: F401 - register additive email suspension table
 from app.models.workspace import DEFAULT_WORKSPACE_ID, DEFAULT_WORKSPACE_NAME
 
 logger = logging.getLogger("orbitia.migrations")
@@ -152,6 +153,11 @@ def bootstrap_schema(conn: Connection) -> None:
     # email_oauth_states are new tables: created by create_all above.
     conn.execute(text("ALTER TABLE messages ADD COLUMN IF NOT EXISTS email_results JSONB"))
     conn.execute(text("ALTER TABLE messages ADD COLUMN IF NOT EXISTS email_results_expires_at TIMESTAMPTZ"))
+    conn.execute(text("ALTER TABLE messages ADD COLUMN IF NOT EXISTS email_source_account_ids JSONB"))
+    conn.execute(text("ALTER TABLE email_account_sharing ADD COLUMN IF NOT EXISTS organization_managed_confirmed_by UUID REFERENCES users(id) ON DELETE RESTRICT"))
+    conn.execute(text("ALTER TABLE email_account_sharing ADD COLUMN IF NOT EXISTS organization_managed_confirmed_at TIMESTAMPTZ"))
+    conn.execute(text("ALTER TABLE email_account_sharing ADD COLUMN IF NOT EXISTS organization_managed_confirmation_method VARCHAR(32)"))
+    conn.execute(text("ALTER TABLE email_account_sharing ADD COLUMN IF NOT EXISTS organization_managed_confirmation_reason TEXT"))
     conn.execute(
         text(
             "CREATE INDEX IF NOT EXISTS ix_messages_email_results_expires_at ON messages (email_results_expires_at) "

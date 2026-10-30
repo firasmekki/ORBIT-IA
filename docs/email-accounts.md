@@ -1,295 +1,73 @@
-# Comptes email personnels (Gmail, Outlook) — lecture seule
+# Comptes email personnels
 
-Chaque utilisateur ORBIT peut connecter **ses propres** boîtes mail. Il demande
-ensuite à l'assistant, en langage naturel, de rechercher, afficher ou résumer
-ses emails. Par exemple :
+## Partage contrôlé par compte
 
-- « Donne-moi le dernier email reçu »
-- « Résume les cinq derniers emails de mon Outlook »
-- « Quels emails demandent une action de ma part ? »
+Les comptes email restent privés par défaut. Le propriétaire peut activer ou retirer son consentement depuis **Connectivité → Comptes email accessibles**. Dans **Administration → Permissions**, un directeur choisit un compte précis, puis attribue au rôle ou à l’utilisateur les droits `email.account.list`, `email.search`, `email.read` et `email.summarize`. Les consultations, changements et révocations sont inscrits dans `audit_logs` sans le contenu des messages ni les secrets.
 
-| Fournisseur | Accès | Permission demandée | État |
-|---|---|---|---|
-| Gmail / Google Workspace | Gmail API, OAuth 2.0 + PKCE | `https://www.googleapis.com/auth/gmail.readonly` | disponible |
-| Outlook / Hotmail / Microsoft 365 | Microsoft Graph, OAuth 2.0 + PKCE | `Mail.Read` délégué (+ `openid email profile offline_access`) | disponible |
-| Yahoo Mail | IMAP + SASL OAUTHBEARER | `mail-r` (scope restreint) | **désactivé** : l'accès développeur Yahoo doit d'abord être accordé |
+Pour un compte administré par l’organisation, le directeur peut le désigner explicitement comme tel dans Permissions; cela permet l’attribution des droits sans consentement individuel, conformément à la politique interne. Cette désignation ne change pas les autorisations accordées chez Google, Microsoft ou le serveur IMAP : ORBIT ne peut lire qu’une boîte déjà connectée et consentie par son fournisseur.
 
-**Lecture seule, sans exception.** ORBIT n'envoie, ne répond, ne transfère,
-ne déplace, ne marque comme lu et ne supprime jamais un email. Aucune
-permission d'écriture n'est demandée et aucun adaptateur n'a de telle méthode.
-La couche HTTP refuse toute requête qui n'est pas une lecture vers l'API mail
-(`app/connectivity/email_accounts/providers/base.py`). Les tests
-`tests/test_email_providers.py` vérifient ces garanties.
+Les tables `email_account_sharing`, `email_access_grants` et `email_access_suspensions` sont ajoutées par `Base.metadata.create_all` de façon additive et idempotente. La nouvelle table de suspension est importée par le bootstrap de schéma avant `create_all`; elle ne nécessite pas d'`ALTER TABLE` sur les tables existantes. Au déploiement, le démarrage normal de l'application exécute ce bootstrap sur la base configurée. Aucune donnée existante n’est supprimée; les comptes déjà connectés n’ont pas de partage implicite.
 
-Le connecteur **IMAP/SMTP générique** (`app/connectivity/email.py`) est un
-produit distinct, que cette fonctionnalité ne modifie pas :
+ORBIT prend en charge les connexions individuelles suivantes :
 
-- il s'agit d'une boîte **partagée**, configurée par l'administrateur et accessible selon le rôle ;
-- il garde son brouillon et son envoi après confirmation explicite.
-
-## Architecture
-
-```
-Chat ─▶ app/agent/email_turn.py ─┐            Page Connectivité ─▶ routers/email_accounts.py ─┐
-        (avant le routeur, la                                                                    │
-         recherche web et la boucle                                                              ▼
-         d'outils)                  └────────▶ app/connectivity/email_accounts/service.py (seul accès à email_connections)
-                                                        │  isolation par user_id · verrou de rafraîchissement · audit
-                                                        ▼
-                                  providers/gmail.py · providers/outlook.py · providers/yahoo.py (désactivé)
-                                                        │  contrat commun : contract.py
-                                                        ▼
-                                  mime.py (texte, repli HTML, pièces jointes) · crypto.py (Fernet) · oauth.py (state/PKCE/cookie)
-```
-
-- **Contrat commun** (`contract.py`) : `EmailQuery`, `EmailSummaryItem`, `EmailMessage`,
-  `EmailPage` (curseur de pagination opaque), `EmailThread` et `AttachmentMeta`.
-  L'agent, les routes et le frontend ne manipulent que ces objets.
-- **Taxonomie d'erreurs commune** (`errors.py`). Exemples :
-  - OAuth : `oauth_state_invalid`, `oauth_browser_mismatch`, `oauth_denied` ;
-  - permission : `permission_missing` ;
-  - jeton : `token_expired`, `token_revoked`, `token_unreadable` ;
-  - politique Microsoft : `tenant_policy_blocked` ;
-  - quota et réseau : `provider_rate_limited`, `provider_unavailable`, `network_error`, `timeout`.
-
-  Un message brut du fournisseur n'est jamais stocké ni affiché.
-- **États d'une connexion** :
-  - Non configuré, Configuration requise, Connexion en attente ;
-  - Autorisation requise, Connecté (uniquement après une lecture test réussie) ;
-  - Jeton expiré ou révoqué, Bloqué par une politique ;
-  - Erreur temporaire, Compte déconnecté.
-
-## Données
-
-| Table | Contenu |
-|---|---|
-| `email_connections` | une ligne par boîte connectée et par utilisateur : fournisseur, adresse, nom donné par le fournisseur, identifiant externe, tenant, scopes **réellement accordés**, statut, dernière erreur (code), expiration et dernier rafraîchissement du jeton, dernière vérification, dates de connexion et de déconnexion, jetons **chiffrés** |
-| `email_oauth_states` | autorisations en cours : **empreintes** du `state` et du cookie de liaison, vérificateur PKCE chiffré, `nonce`, expiration à 10 minutes, usage unique |
-| `messages.email_results` / `email_results_expires_at` | cartes d'une réponse email dans l'historique du chat (faits + résumé IA, jamais le corps complet), avec date d'expiration |
-
-Détails :
-
-- **Plusieurs comptes** par utilisateur sont possibles, y compris du même fournisseur.
-  Un index unique empêche de connecter deux fois le même compte.
-- **Déconnexion** = suppression logique : le secret est effacé et la ligne est conservée.
-- **Création** : les tables et colonnes sont ajoutées par `app/core/migrations.py`
-  (`create_all` + `ALTER … ADD COLUMN IF NOT EXISTS`) au démarrage du backend.
-  La migration privilégiée existante prend d'abord une sauvegarde de la base.
-  Aucune donnée n'est supprimée.
-- **Migration du premier connecteur Gmail** (`legacy.py`) : copie unique et
-  idempotente de `runtime_settings["gmail_accounts"]`. La ligne d'origine
-  **n'est jamais modifiée ni supprimée**. Un compte qui avait aussi autorisé
-  l'envoi doit être reconnecté en lecture seule : ses jetons ne sont pas repris.
-
-### Chiffrement
-
-- **Clé** : `EMAIL_TOKEN_ENCRYPTION_KEY` contient une ou plusieurs clés Fernet séparées par des virgules.
-  La première chiffre ; toutes déchiffrent, ce qui permet de changer de clé.
-- **Liaison à la ligne** : chaque chiffré contient le contexte `connexion|utilisateur|fournisseur`.
-  Copié sur une autre ligne, il devient illisible.
-- **Clé absente ou invalide** : tous les fournisseurs restent « Non configuré ».
-- **Changement de clé** : ajoutez la nouvelle **en tête** et gardez l'ancienne derrière.
-  Remplacer la clé sans garder l'ancienne rend les connexions existantes illisibles
-  (état « Jeton expiré ou révoqué », il faut se reconnecter).
-
-### Rétention
-
-- Les corps complets des emails ne sont **jamais** stockés.
-- Les cartes d'une réponse email (faits + résumé IA local) restent dans
-  l'historique `EMAIL_RESULTS_RETENTION_DAYS` jours (30 par défaut).
-- Passé ce délai, `retention.py` remplace les cartes et le texte de la réponse
-  par un marqueur « expiré ». La suppression d'historique existante s'applique aussi.
-
-## Parcours de connexion (OAuth)
-
-1. **Démarrage** : « Connecter Gmail » ou « Connecter Outlook » appelle
-   `POST /api/connectivity/email-accounts/{provider}/oauth/start`. Le backend crée un
-   `state`, un `nonce` et un couple PKCE S256, et pose un cookie `HttpOnly`,
-   `SameSite=Lax`, valable 10 minutes, qui lie l'autorisation **à ce navigateur**.
-2. **Consentement** : l'utilisateur s'authentifie chez Google ou Microsoft. ORBIT ne voit
-   jamais son mot de passe.
-3. **Callback** : `/api/connectivity/{gmail|outlook}/callback` vérifie le `state`
-   (usage unique, expiration) **et** le cookie. Une URL de consentement transmise à
-   quelqu'un d'autre est donc refusée (`oauth_browser_mismatch`).
-4. **Échange et vérifications** : le code est échangé avec PKCE. Le backend vérifie
-   ensuite que la permission de lecture a réellement été accordée, puis effectue une
-   lecture test. Ensuite seulement, le compte est enregistré comme « Connecté ».
-5. **Retour à l'interface** : `?email_oauth=<code>&provider=…` renvoie un code lisible
-   par l'interface, sans aucun jeton ni message du fournisseur.
-
-**Ouvrez ORBIT sur la même adresse que l'URI de redirection.** Avec la valeur par défaut,
-c'est `http://localhost:8081`. Le cookie de liaison est propre à l'adresse de la page :
-une connexion lancée depuis `http://127.0.0.1:8081` ou depuis le serveur Vite
-(`:5173`) revient sur `localhost:8081` sans ce cookie, et se termine en
-`oauth_browser_mismatch`. La page Connectivité affiche un avertissement dans ce cas.
-
-La page Connectivité contient aussi l'aide « Comment activer la connexion email ? ».
-Elle affiche les URI de redirection exactes du serveur en cours d'exécution et, pour
-chaque variable requise, si elle est valide, sans jamais en montrer la valeur.
-
-## Routes
-
-| Méthode | Route | Rôle |
+| Fournisseur | Parcours | Accès |
 |---|---|---|
-| GET | `/api/connectivity/email-providers` | état de chaque fournisseur (problèmes de configuration nommés, jamais de valeur) |
-| GET | `/api/connectivity/email-accounts` | comptes de l'utilisateur courant (sans secret) |
-| POST | `/api/connectivity/email-accounts/{provider}/oauth/start` | URL d'autorisation + cookie de liaison (`?reconnect=<id>` pour réautoriser) |
-| GET | `/api/connectivity/gmail/callback`, `/outlook/callback`, `/yahoo/callback` | fin du flux OAuth (URI à enregistrer telles quelles) |
-| PATCH | `/api/connectivity/email-accounts/{id}` | activer/désactiver, compte principal, libellé |
-| DELETE | `/api/connectivity/email-accounts/{id}` | révocation (Google) ou lien de révocation manuelle (Microsoft), effacement des secrets |
-| POST | `/api/connectivity/email-accounts/{id}/test` | lecture test |
-| POST | `/api/connectivity/email-accounts/{id}/refresh-status` | renouvellement si nécessaire, puis test |
-| POST | `/api/connectivity/email-accounts/{id}/messages/search` | recherche, pagination (`cursor`) |
-| POST | `/api/connectivity/email-accounts/{id}/messages/read` | lecture d'un message (référence signée) |
-| POST | `/api/connectivity/email-accounts/{id}/threads/read` | lecture d'un fil |
+| Gmail / Google Workspace | OAuth 2.0 + PKCE, Gmail API | `gmail.readonly` |
+| Outlook / Hotmail / Microsoft 365 | OAuth 2.0 + PKCE, Microsoft Graph | `Mail.Read` délégué |
+| Autre compte | IMAP avec mot de passe ou mot de passe d’application | TLS implicite sur 993 ou STARTTLS sur 143 |
+| Yahoo Mail | Désactivé | En attente d’accès développeur `mail-r` |
 
-Comportement commun à ces routes :
+Les comptes restent privés à leur propriétaire par défaut. Le propriétaire peut autoriser le partage d'un compte personnel; un directeur peut gérer les droits d'un compte organisationnel après confirmation protégée. L'accès délégué est limité au compte et aux permissions accordées. Les lectures, résumés et révocations sont revalidés côté backend. Les lectures de messages et la finalisation des changements de droits se synchronisent avec un verrou PostgreSQL par compte, y compris entre workers ; l'attente de ce verrou est bornée (`lock_timeout` local à la transaction). Une route de lecture vérifie les droits avant d'attendre le verrou, à nouveau sous le verrou, puis après la réponse du fournisseur : un résultat obtenu alors qu'une suspension a été enregistrée n'est jamais renvoyé. La liste des comptes et l'historique du chat lisent l'état validé en requêtes groupées, sans verrou ni connexion par compte.
 
-- une connexion ou une référence de message d'un autre utilisateur renvoie **404**,
-  sans aucun appel au fournisseur ;
-- les références de message sont opaques et signées (HMAC) ;
-- les anciennes routes Gmail, dont `/gmail/send`, ont été supprimées.
+Le chat n'envoie les corps d'email qu'au modèle Qwen local configuré sur `http://host.docker.internal:8096`. Dans Compose, ce nom est explicitement associé à `host-gateway`; avant chaque résumé, le backend vérifie la correspondance `/etc/hosts` et DNS, épingle l'IP validée pour `/v1/models` et la génération, refuse les redirections et exige l'identifiant exact du modèle. Si cette configuration n'est pas disponible, les métadonnées du fournisseur restent visibles et le résumé échoue fermé.
 
-## Assistant (chat)
+## Sécurité IMAP
 
-`app/agent/email_turn.py` traite une question sur la boîte mail **avant** le
-routeur, la recherche web et la boucle d'outils :
+Le formulaire teste la connexion avant d’enregistrer le compte. Les identifiants sont chiffrés avec `EMAIL_TOKEN_ENCRYPTION_KEY`, liés à l’identifiant de connexion et au propriétaire, et ne sont pas retournés par les API.
 
-1. **Détection déterministe**, sans modèle (`email_intent.py`) : nombre d'emails,
-   période dans le fuseau du navigateur, non lus, expéditeur, pièces jointes,
-   « demandent une action », rapport, échéances.
-2. **Choix du compte** :
-   - fournisseur ou adresse cités dans la demande ;
-   - sinon le compte principal ;
-   - sinon une question courte avec un bouton par compte.
-3. **Lecture** :
-   - limite par défaut `EMAIL_DEFAULT_LIMIT` (10), annoncée dans la réponse, et maximum
-     `EMAIL_MAX_LIMIT` (25) ;
-   - au plus `EMAIL_MAX_SUMMARIZE` (10) résumés et 6 000 caractères par email ;
-   - délai réseau de 20 s ; les erreurs 429 et 5xx sont retentées avec attente progressive.
-4. **Résumé par le modèle texte local uniquement** (`LLM_BASE_URL`, Qwen) :
-   - un appel par email, **sans aucun outil** ;
-   - l'email est placé entre `<email>…</email>` et présenté comme une donnée non fiable ;
-   - la réponse est un JSON contraint.
-5. **Contrôle de la réponse du modèle** :
-   - une échéance est gardée seulement si elle **cite l'email mot pour mot** ;
-   - un champ qui mentionne une adresse absente de l'email est écarté.
-6. **Cartes** : les faits (expéditeur, adresse, objet, date, pièces jointes, lien
-   vers l'original) viennent du fournisseur. La synthèse IA et les suggestions sont
-   affichées à part, avec leur libellé.
+Le transport IMAP effectue uniquement login, EXAMINE, UID SEARCH, UID FETCH avec BODY.PEEK et logout. Il n’expose aucune commande d’écriture ou SMTP : la classe `ReadOnlyIMAP4` refuse, avant tout envoi, toute autre commande (STORE, EXPUNGE, DELETE, MOVE, COPY, APPEND, SELECT en écriture…). Les valeurs saisies (texte, expéditeur, identifiants) contenant un caractère de contrôle (CR, LF, NUL…) sont refusées, jamais nettoyées, à l'API puis dans l'adaptateur. Les valeurs de recherche ne figurent jamais dans la ligne de commande : elles sont transmises en littéral IMAP (`{n}`) ; une valeur non ASCII est envoyée en UTF-8 avec `CHARSET UTF-8`, et un serveur qui le refuse produit l'erreur « recherche IMAP » dédiée, jamais une erreur de jeton. Les certificats TLS sont vérifiés. Les noms d’hôte sont résolus puis chaque adresse est filtrée avant d’ouvrir une socket directement vers l’adresse validée, ce qui évite une seconde résolution lors de la connexion.
 
-Si le modèle local est indisponible, les faits sont affichés seuls, avec un avis.
+Par défaut, les adresses privées, loopback, link-local et réservées sont bloquées. Un administrateur peut définir `IMAP_INTERNAL_ALLOWED_HOSTS` (noms d’hôte séparés par des virgules) pour les serveurs internes autorisés. Cette autorisation ne désactive pas la validation TLS. Les ports acceptés sont limités à 993 et 143.
 
-Garanties de ce parcours :
+## Données historiques
 
-- Pendant un tour email, aucune recherche web, aucun outil documentaire et aucune IA
-  distante ne sont appelés.
-- Le modèle de vision (port 8097) n'est jamais sollicité.
-- Une demande d'envoi, de réponse ou de suppression reçoit un refus explicite :
-  ORBIT est en lecture seule.
-
-Traces affichées dans « actions effectuées » : `email_list_recent`,
-`email_search`, `email_get_message` et `email_summarize_local`. Elles ne
-contiennent que le fournisseur, le nombre de résultats et le nom des filtres
-utilisés, jamais leur valeur.
-
-## Configuration
-
-Variables (backend uniquement, voir `.env.example`) :
-
-- **Clé et interface** : `EMAIL_TOKEN_ENCRYPTION_KEY` (obligatoire), `EMAIL_FRONTEND_REDIRECT_URI`.
-- **Limites** : `EMAIL_DEFAULT_LIMIT`, `EMAIL_MAX_LIMIT`.
-- **Rétention et fuseau** : `EMAIL_RESULTS_RETENTION_DAYS`, `EMAIL_DEFAULT_TIMEZONE`.
-- **Google** : `GMAIL_OAUTH_CLIENT_ID`, `GMAIL_OAUTH_CLIENT_SECRET`, `GMAIL_OAUTH_REDIRECT_URI`.
-- **Microsoft** : `OUTLOOK_OAUTH_CLIENT_ID`, `OUTLOOK_OAUTH_CLIENT_SECRET`,
-  `OUTLOOK_OAUTH_REDIRECT_URI`, `OUTLOOK_OAUTH_AUTHORITY`.
-
-Générer la clé :
-
-```
-python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-```
-
-Ou, sans Python sur l'hôte :
-
-```
-docker compose run --rm --no-deps -T backend python -c "..."
-```
-
-Après une modification de `.env`, recréez le backend pour qu'il relise ses
-variables : `docker compose up -d --no-deps backend`.
-
-### Google Cloud (Gmail)
-
-1. Créer ou choisir un projet et activer **Gmail API**.
-2. Configurer l'écran de consentement : nom, e-mail d'assistance, politique de confidentialité.
-   - Type *External* en mode *Testing*, en ajoutant les comptes testeurs.
-   - Ou type *Internal*, pour un usage limité à une organisation Google Workspace.
-3. Dans *Data Access*, déclarer **uniquement** `.../auth/gmail.readonly`.
-4. Créer un client OAuth de type **Web application** et y inscrire l'URI exacte
-   `http://localhost:8081/api/connectivity/gmail/callback` (en production, l'URI HTTPS
-   équivalente).
-5. Limites du mode *Testing* :
-   - seuls les testeurs déclarés peuvent se connecter ;
-   - un écran d'avertissement s'affiche ;
-   - **les refresh tokens expirent au bout de 7 jours**, il faut donc se reconnecter.
-6. **Ouverture au public** : `gmail.readonly` est un **scope restreint**. Il faut :
-   - une vérification de la marque, puis du scope ;
-   - une **évaluation de sécurité CASA** par un évaluateur agréé, puisque les données
-     sont lues par un serveur, à renouveler tous les 12 mois ;
-   - le respect de la *Limited Use policy* de Google.
-
-   **L'application n'est pas vérifiée aujourd'hui.**
-
-### Microsoft Entra ID (Outlook)
-
-1. *App registrations* → nouvelle application. Choisir les types de comptes selon
-   `OUTLOOK_OAUTH_AUTHORITY` : `common` = comptes Microsoft personnels et comptes
-   professionnels ou scolaires.
-2. Plateforme **Web**, avec l'URI de redirection exacte
-   `http://localhost:8081/api/connectivity/outlook/callback`.
-3. Créer un secret client et noter sa date d'expiration.
-4. Permissions déléguées Microsoft Graph : `Mail.Read` (+ `openid`, `email`,
-   `profile`, `offline_access`). Aucune permission d'écriture ou d'envoi.
-5. **Politiques des organisations** :
-   - un tenant peut interdire le consentement des utilisateurs ou l'autoriser seulement
-     pour des éditeurs vérifiés ;
-   - l'utilisateur voit alors « Bloqué par une politique Microsoft » et un administrateur
-     doit approuver l'application (*admin consent workflow*) ;
-   - une diffusion multi-organisations demande la **vérification de l'éditeur**.
-6. **Révocation** :
-   - Microsoft ne permet pas à une application de retirer seule une autorisation déléguée ;
-   - la déconnexion efface donc les jetons locaux et indique à l'utilisateur où retirer
-     l'accès : account.live.com/consent/Manage (compte personnel) ou myapps.microsoft.com
-     (compte professionnel).
-7. **Refresh tokens** : environ 90 jours, renouvelés à chaque utilisation. Le nouveau
-   jeton est enregistré sous verrou.
-
-### Yahoo Mail (préparé, désactivé)
-
-- **Accès** : Yahoo n'offre que l'IMAP (`imap.mail.yahoo.com:993`) avec SASL
-  OAUTHBEARER, et le scope `mail-r` est **restreint**.
-- **Activation** : elle suppose d'abord une demande d'accès développeur auprès de Yahoo
-  (« Request Developer Access to Yahoo Mail », contact : mail-api@yahooinc.com). Aucun
-  délai d'instruction n'est publié.
-- **Code en attendant** : `providers/yahoo.py` décrit les points d'accès et la liste
-  blanche des commandes IMAP en lecture seule. Le fournisseur reste désactivé dans
-  `docker-compose.yml` et aucun mot de passe d'application n'est proposé en repli.
-- **À vérifier avant d'activer Yahoo** :
-  - l'acceptation d'une redirection vers `localhost` ;
-  - la prise en charge de PKCE ;
-  - la durée de vie des refresh tokens ;
-  - le comportement de la révocation.
+L’ancien connecteur partagé a été retiré des routes, du registre et du parcours agent. Aucune donnée historique n’est supprimée automatiquement. Après sauvegarde et revue, un administrateur peut vérifier puis retirer les anciennes clés `connectivity_email`, `connectivity_secrets` et `connectivity_email_pending_*` de `runtime_settings`, si elles existent.
 
 ## Tests
 
-Tous utilisent des réponses simulées (`tests/email_support.py`, `httpx.MockTransport`)
-et la base `orbitia_test`. Aucune vraie boîte n'est contactée.
+Les tests backend utilisent la base `orbitia_test` et des fournisseurs simulés. Aucun test ne se connecte à une vraie boîte.
+# Partage organisationnel des comptes
 
-| Fichier | Ce qui est couvert |
-|---|---|
-| `test_email_providers.py` | adaptateurs : liste, pagination, MIME, repli HTML, corps vide, pièces jointes, erreurs 401/403/404/429/5xx, délai dépassé, réseau, Yahoo désactivé, garanties de lecture seule |
-| `test_email_accounts_service.py` | configuration absente, OAuth, `state` et PKCE, cookie navigateur, consentement refusé, permission manquante, isolation, rafraîchissement (dont rotation Microsoft), révocation, chiffrement, migration Gmail, rétention |
-| `test_email_intent.py` | détection des demandes et des filtres |
-| `test_email_turn.py` | parcours chat, choix du compte, contrôle du résumé, injection d'instructions, absence de web et d'IA distante, modèle local en panne, erreurs, suites (« suivants »), journaux |
-| `test_email_routes.py` | routes, cookie, callbacks, 404 entre utilisateurs, absence de route d'envoi, persistance avec expiration |
+Un compte personnel reste privé tant que son propriétaire n'a pas donné son consentement. Une désignation comme compte contrôlé par l'organisation est distincte du consentement : un directeur doit confirmer l'action, fournir un motif, et consigner une méthode. `EMAIL_ORGANIZATION_DOMAINS` contient les domaines organisationnels vérifiés, séparés par des virgules; la vérification compare le domaine exact de l'adresse. Pour un serveur IMAP générique sans preuve de domaine, seule une attestation explicite d'un directeur est disponible et sa justification est conservée avec l'acteur et la date. Aucun droit de lecture n'est accordé automatiquement par cette désignation.
+
+Les anciennes désignations sans ces éléments de preuve ne sont pas considérées comme administrées et ne contournent pas le consentement du propriétaire.
+# Suspensions d'urgence et reprise des révocations
+
+Une révocation déléguée crée et valide d'abord une ligne dans
+`email_access_suspensions`, **sans attendre le verrou du compte** : une lecture
+ou un résumé en cours ne retarde donc pas la suspension. Sa présence bloque
+immédiatement les lectures déléguées correspondantes (ou tous les délégués pour
+un retrait de consentement/d'administration), y compris le résultat d'un appel
+fournisseur déjà engagé. Le verrou est ensuite attendu au plus 10 secondes ; la
+suppression du droit, le journal d'audit habituel et la levée de la suspension
+forment alors une transaction unique. Si le verrou reste occupé (par exemple un
+résumé en cours dans le chat), l'API répond `202` « en attente » : la suspension
+reste active et la révocation n'est jamais présentée comme terminée. Une erreur
+d'audit annule la seconde transaction et laisse la suspension persistante. Le
+propriétaire conserve l'accès à sa propre boîte.
+
+Dans Administration → Permissions, un directeur voit les suspensions en attente
+sur le compte et peut lancer « Reprendre et réconcilier ». Cette opération
+réapplique la révocation voulue, écrit l'audit puis ne lève le refus qu'au commit
+réussi. En cas d'erreur, réessayez après restauration du stockage d'audit et
+vérifiez que la suspension a disparu et que l'accès délégué est absent. Il
+n'existe aucune action de suppression manuelle d'une suspension.
+
+Si la base de permissions/audit est totalement indisponible, l'application ne
+peut pas garantir l'écriture du marqueur d'urgence ; l'API signale explicitement
+que la suspension n'a pas été confirmée. Les routes email doivent alors échouer
+si elles ne peuvent pas interroger la base et établir l'autorisation. Rétablir
+d'abord la base, puis répéter la révocation et confirmer l'état final dans
+Administration → Permissions. Une erreur de persistance partielle du marqueur
+doit être traitée comme une révocation non confirmée : les droits existants
+peuvent rester actifs jusqu'à ce qu'un marqueur durable soit visible.

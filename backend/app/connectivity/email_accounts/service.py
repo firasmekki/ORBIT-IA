@@ -44,7 +44,7 @@ STATUS_LABELS = {
     "disconnected": "Compte déconnecté",
 }
 READ_SCOPE_LABELS = {"gmail": "Lecture seule (gmail.readonly)", "outlook": "Lecture seule (Mail.Read)",
-                     "yahoo": "Lecture seule (mail-r)"}
+                     "yahoo": "Lecture seule (mail-r)", "imap": "Lecture seule (IMAP, TLS)"}
 
 
 def _now() -> datetime:
@@ -114,6 +114,15 @@ def providers_status(db: Session, user_id) -> list[dict]:
             "permission": READ_SCOPE_LABELS[provider],
             "setup": _setup(provider, issues),
         })
+    key_issues = crypto.key_issues()
+    result.append({"provider": "imap", "label": "Autre compte IMAP", "configured": not key_issues,
+                   "enabled": True, "issues": key_issues,
+                   "status": "config_required" if key_issues else "ready", "pending": False,
+                   "permission": "Lecture seule (IMAP, TLS)", "capabilities": {
+                       "server_side_search": True, "unread_filter": False, "threads": "none",
+                       "deep_link": False, "programmatic_revoke": False, "max_page_size": 25},
+                   "setup": {"redirect_uri": None, "settings": [{"name": "EMAIL_TOKEN_ENCRYPTION_KEY", "ok": not key_issues}],
+                             "authority": None}})
     return result
 
 
@@ -128,10 +137,10 @@ def public_account(conn: EmailConnection) -> dict:
         token_state = "expired_refreshable"
     else:
         token_state = "valid"
-    adapter_cls = ADAPTERS[conn.provider]
+    adapter_cls = ADAPTERS.get(conn.provider)
     status = conn.status if conn.disconnected_at is None else "disconnected"
     return {
-        "id": str(conn.id), "provider": conn.provider, "provider_label": PROVIDER_LABELS[conn.provider],
+        "id": str(conn.id), "provider": conn.provider, "provider_label": PROVIDER_LABELS.get(conn.provider, "Autre compte IMAP"),
         "email_address": conn.email_address, "display_name": conn.display_name, "label": conn.label,
         "account_kind": conn.account_kind,
         "status": status, "status_label": STATUS_LABELS.get(status, status),
@@ -144,7 +153,9 @@ def public_account(conn: EmailConnection) -> dict:
         "last_checked_at": conn.last_checked_at.isoformat() if conn.last_checked_at else None,
         "last_success_at": conn.last_success_at.isoformat() if conn.last_success_at else None,
         "connected_at": conn.connected_at.isoformat() if conn.connected_at else None,
-        "capabilities": to_jsonable(adapter_cls.capabilities),
+        "capabilities": to_jsonable(adapter_cls.capabilities) if adapter_cls else {
+            "server_side_search": True, "unread_filter": False, "threads": "none",
+            "deep_link": False, "programmatic_revoke": False, "max_page_size": 25},
     }
 
 
@@ -160,11 +171,106 @@ def list_accounts(db: Session, user_id) -> list[dict]:
     return [public_account(c) for c in _active(db, user_id)]
 
 
+def add_imap_account(db: Session, user_id, *, email_address: str, label: str | None,
+                     host: str, port: int, tls_mode: str, username: str, password: str) -> dict:
+    """Verify first, then persist a private, encrypted IMAP connection."""
+    from app.connectivity.email_accounts import imap
+    if crypto.key_issues():
+        raise EmailProviderError("imap_config_required")
+    uid = _uuid(user_id)
+    try:
+        client = imap.connect(host, port, username, password, tls_mode)
+        client.logout()
+    except imap.MailboxError as error:
+        raise _imap_error(error) from None
+    host = host.strip().rstrip(".").lower()
+    data = {"host": host, "port": int(port), "tls_mode": tls_mode,
+            "username": username.strip(), "password": password}
+    address = email_address.strip().lower()
+    existing = db.scalars(select(EmailConnection).where(
+        EmailConnection.user_id == uid, EmailConnection.provider == "imap",
+        EmailConnection.external_account_id == address, EmailConnection.disconnected_at.is_(None),
+    ).with_for_update()).one_or_none()
+    if existing is not None:
+        existing.secret_ciphertext = crypto.encrypt(crypto.context(existing.id, uid, "imap"), data)
+        existing.label = (label.strip()[:80] or None) if label else None
+        existing.status, existing.last_error_code = "connected", None
+        existing.last_checked_at = existing.last_success_at = _now()
+        db.commit()
+        db.refresh(existing)
+        return public_account(existing)
+    connection_id = uuid.uuid4()
+    conn = EmailConnection(id=connection_id, user_id=uid, provider="imap", auth_method="password",
+                           email_address=address, display_name=None,
+                           label=(label.strip()[:80] or None) if label else None,
+                           external_account_id=address, account_kind="imap",
+                           secret_ciphertext=crypto.encrypt(crypto.context(connection_id, uid, "imap"), data),
+                           granted_scopes=["imap.readonly"], status="connected", is_enabled=True,
+                           is_primary=not bool(_active(db, uid)), last_checked_at=_now(), last_success_at=_now())
+    db.add(conn)
+    db.commit()
+    db.refresh(conn)
+    return public_account(conn)
+
+
+_IMAP_ERRORS = {"authentication_failed": "imap_authentication_failed", "host_blocked": "imap_host_blocked",
+                "invalid_host": "imap_invalid_request", "invalid_port": "imap_invalid_request",
+                "invalid_request": "imap_invalid_request", "command_blocked": "imap_invalid_request",
+                "charset_unsupported": "imap_charset_unsupported", "tls_failed": "imap_tls_failed"}
+
+
+def _imap_error(error) -> EmailProviderError:
+    return EmailProviderError(_IMAP_ERRORS.get(error.code, "imap_unavailable"))
+
+
+def _imap_credentials(conn: EmailConnection) -> dict:
+    """Only a decryption failure is reported as an unreadable secret."""
+    try:
+        return crypto.decrypt(crypto.context(conn.id, conn.user_id, "imap"), conn.secret_ciphertext or "")
+    except (ValueError, crypto.CryptoUnavailable):
+        raise EmailProviderError("token_unreadable") from None
+
+
+def imap_search(db: Session, user_id, connection_id, *, text: str = "", sender: str = "", limit: int = 20):
+    from app.connectivity.email_accounts import imap
+    try:  # refuse malformed values before decrypting or connecting
+        imap.safe_value(text or "", imap.MAX_TEXT)
+        imap.safe_value(sender or "", imap.MAX_SENDER)
+    except imap.MailboxError as error:
+        raise _imap_error(error) from None
+    conn = get_owned(db, user_id, connection_id)
+    if conn.provider != "imap" or not conn.is_enabled:
+        raise EmailProviderError("account_not_found")
+    cred = _imap_credentials(conn)
+    try:
+        return imap.search(cred["host"], int(cred["port"]), cred["username"], cred["password"], tls_mode=cred.get("tls_mode"),
+                           text=text or "", sender=sender or "", limit=limit)
+    except imap.MailboxError as error:
+        raise _imap_error(error) from None
+    except UnicodeError:  # an encoding problem is never a token problem
+        raise EmailProviderError("imap_invalid_request") from None
+
+
+def imap_read(db: Session, user_id, connection_id, uid: str):
+    from app.connectivity.email_accounts import imap
+    conn = get_owned(db, user_id, connection_id)
+    if conn.provider != "imap" or not conn.is_enabled:
+        raise EmailProviderError("account_not_found")
+    cred = _imap_credentials(conn)
+    try:
+        return imap.read(cred["host"], int(cred["port"]), cred["username"], cred["password"], uid, cred.get("tls_mode"))
+    except imap.MailboxError as error:
+        raise _imap_error(error) from None
+    except UnicodeError:
+        raise EmailProviderError("imap_invalid_request") from None
+
+
 def usable_accounts(db: Session, user_id) -> list[EmailConnection]:
     """Enabled connections the agent may read (an expired token is still
     usable: it gets refreshed)."""
     return [c for c in _active(db, user_id)
-            if c.is_enabled and c.secret_ciphertext and c.status not in ("authorization_required", "policy_blocked")]
+            if c.provider in ADAPTERS and c.is_enabled and c.secret_ciphertext
+            and c.status not in ("authorization_required", "policy_blocked")]
 
 
 def get_owned(db: Session, user_id, connection_id, *, lock: bool = False) -> EmailConnection:
@@ -368,7 +474,9 @@ def parse_ref(ref: str) -> tuple[str, str]:
 
 def _item(conn: EmailConnection, item) -> dict:
     data = to_jsonable(item)
-    data["ref"] = make_ref(conn.id, data.pop("message_id"))
+    provider_message_id = data.pop("message_id")
+    data["message_id"] = provider_message_id
+    data["ref"] = make_ref(conn.id, provider_message_id)
     thread = data.pop("thread_id", None)
     data["thread_ref"] = make_ref(conn.id, thread) if thread else None
     return data
@@ -416,6 +524,24 @@ def get_thread(db: Session, user_id, ref: str) -> dict:
 
 
 def test_connection(db: Session, user_id, connection_id) -> dict:
+    conn = get_owned(db, user_id, connection_id)
+    if conn.provider == "imap":
+        from app.connectivity.email_accounts import imap
+        try:
+            credentials = crypto.decrypt(crypto.context(conn.id, conn.user_id, conn.provider), conn.secret_ciphertext or "")
+            client = imap.connect(credentials["host"], int(credentials["port"]), credentials["username"], credentials["password"], credentials.get("tls_mode"))
+            client.logout()
+            conn.last_checked_at = conn.last_success_at = _now()
+            conn.status, conn.last_error_code = "connected", None
+            db.commit()
+            return public_account(conn)
+        except (ValueError, crypto.CryptoUnavailable):
+            raise EmailProviderError("token_unreadable") from None
+        except imap.MailboxError as error:
+            conn.last_checked_at = _now()
+            conn.status, conn.last_error_code = "temporary_error", error.code
+            db.commit()
+            raise EmailProviderError("network_error" if error.code not in ("authentication_failed",) else "token_revoked") from None
     conn, _ = _call(db, user_id, connection_id, lambda a, t: a.verify(t))
     return public_account(conn)
 
@@ -453,8 +579,8 @@ def disconnect(db: Session, user_id, connection_id) -> dict:
     """Revokes at the provider when it allows it, then erases the local
     secret for good. The row is kept (disconnected_at) for history."""
     conn = get_owned(db, user_id, connection_id, lock=True)
-    revocation = "failed"
-    if conn.secret_ciphertext:
+    revocation = "not_supported" if conn.provider == "imap" else "failed"
+    if conn.secret_ciphertext and conn.provider != "imap":
         try:
             tokens = crypto.decrypt(crypto.context(conn.id, conn.user_id, conn.provider), conn.secret_ciphertext)
             revocation = get_adapter(conn.provider, conn.email_address).revoke(tokens)
@@ -473,7 +599,7 @@ def disconnect(db: Session, user_id, connection_id) -> dict:
             remaining[0].is_primary = True
     db.commit()
     manual = None
-    if revocation != "revoked":
+    if revocation != "revoked" and conn.provider != "imap":
         manual = REVOKE_HELP.get(conn.account_kind or "", REVOKE_HELP["work_school"]) if conn.provider == "outlook" else (
             "https://myaccount.google.com/permissions" if conn.provider == "gmail" else None)
     return {"revocation": revocation, "manual_revoke_url": manual, "accounts": list_accounts(db, user_id)}

@@ -71,6 +71,9 @@ class Message(Base):
     # body. Expires at email_results_expires_at (retention.py replaces it and
     # the answer text with a marker). NULL for every other answer.
     email_results: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # Server-recorded account provenance for revocable email cards/answers.
+    # Never accepted from chat request payloads or serialized to clients.
+    email_source_account_ids: Mapped[list | None] = mapped_column(JSONB, nullable=True)
     email_results_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # direct | general | documents | web | hybrid | email | unavailable (NULL: older rows)
     answer_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)

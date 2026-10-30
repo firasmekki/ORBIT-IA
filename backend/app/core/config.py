@@ -130,6 +130,10 @@ class Settings(BaseSettings):
     email_results_retention_days: int = 30
     # "Aujourd'hui" / "cette semaine" when the browser sends no time zone.
     email_default_timezone: str = "UTC"
+    email_organization_domains: str = ""
+    # Explicit administrator allow-list for internal IMAP services. Hostnames
+    # listed here may resolve to private IPs; every other destination must be public.
+    imap_internal_allowed_hosts: str = ""
 
     # Embeddings for the RAG index - still served by Ollama (nomic-embed-text,
     # 768 dims). Qwen3 is a generation model, not an embedding model:

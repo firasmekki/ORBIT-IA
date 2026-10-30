@@ -18,6 +18,7 @@ answered with a refusal; no code path here can do any of it.
 
 import asyncio
 import logging
+from urllib.parse import urlsplit
 import re
 import time
 from dataclasses import dataclass, field
@@ -31,14 +32,44 @@ from app.connectivity.email_accounts.errors import EmailProviderError
 from app.connectivity.email_accounts.providers import PROVIDER_LABELS
 from app.core.config import get_settings
 from app.core.database import SessionLocal
+from app.models.user import User
+from app.models.email_connection import EmailConnection
+from app.policy.email_access import allowed, accessible_accounts
+from app.policy.email_access import AccountLockTimeout, async_account_lock
+from app.core.audit_logger import log_event
+from contextlib import AsyncExitStack
 
 logger = logging.getLogger("orbitia.email")
+
+EMAIL_LOCAL_MODEL_NAME = "Qwen3-30B-A3B-Instruct-2507"
+
+
+class EmailModelConfigurationError(RuntimeError):
+    pass
+
+
+def validate_email_model_config() -> None:
+    """Allow email bodies only to the text model in the local compose topology."""
+    settings = get_settings()
+    try:
+        parsed = urlsplit(settings.llm_base_url)
+        local_endpoint = (parsed.scheme == "http" and parsed.hostname == "host.docker.internal"
+                          and parsed.port == 8096 and parsed.username is None and parsed.password is None
+                          and parsed.path in ("", "/") and not parsed.query and not parsed.fragment)
+    except (TypeError, ValueError):
+        local_endpoint = False
+    if not local_endpoint or settings.llm_model_name != EMAIL_LOCAL_MODEL_NAME:
+        raise EmailModelConfigurationError("email local model configuration is not approved")
 
 SUMMARY_BUDGET_SECONDS = 240
 READ_ONLY_ANSWER = (
     "Je ne peux pas faire cela : ORBIT accède à vos boîtes mail personnelles en **lecture seule**. "
     "Il peut rechercher, afficher et résumer vos emails, mais jamais envoyer, répondre, transférer, déplacer, "
     "marquer comme lu ou supprimer un message."
+)
+ACCOUNT_BUSY_ANSWER = (
+    "Cette boîte mail est déjà en cours de lecture pour une autre demande. Aucun email n'a été lu : "
+    "réessayez dans quelques instants."
 )
 NO_ACCOUNT_ANSWER = (
     "Aucune boîte mail personnelle n'est connectée. Ouvrez **Connectivité → Comptes email connectés** et "
@@ -84,6 +115,17 @@ _DETAIL_RE = re.compile(
 _ADDRESS_RE = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 
 
+def _audit_email(user_id: str, account_id: str, action: str, decision: str = "ALLOW", reason: str = "ok") -> None:
+    try:
+        with SessionLocal() as db:
+            user = db.get(User, user_id)
+            if user:
+                log_event(user_id=user.id, username=user.username, role=user.role, action=action, decision=decision,
+                          resource_type="email_account", resource_id=account_id, reason=reason)
+    except Exception:  # audit failure must not expose message content or stop chat
+        logger.exception("email audit write failed")
+
+
 @dataclass
 class EmailTurnOutcome:
     answer: str
@@ -92,6 +134,18 @@ class EmailTurnOutcome:
     clarification: dict | None = None
     reference_context: dict | None = None
     degraded: bool = False
+
+
+async def _provider_thread_while_locked(function):
+    """Keep the account lease until blocking provider I/O actually exits."""
+    task = asyncio.create_task(asyncio.to_thread(function))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            await asyncio.shield(task)
+        finally:
+            raise
 
 
 def resolve_timezone(name: str | None):
@@ -166,6 +220,9 @@ def validate_summary(raw: dict, message: dict) -> dict:
 
 
 async def summarize_message(message: dict, complete_json) -> dict:
+    # Revalidate at the last boundary before the message body is serialized
+    # into a model request. This is deliberately email-specific.
+    validate_email_model_config()
     sender = _sender_text(message.get("sender"))
     attachments = ", ".join(a.get("filename") or "sans nom" for a in message.get("attachments") or []) or "aucune"
     body = message.get("body_text") or message.get("snippet") or ""
@@ -187,9 +244,15 @@ async def summarize_message(message: dict, complete_json) -> dict:
 def _accounts(user_id: str) -> tuple[list, list]:
     try:
         with SessionLocal() as db:
-            usable = service.usable_accounts(db, user_id)
-            active = service.list_accounts(db, user_id)
-            return [service.public_account(c) for c in usable], active
+            user = db.get(User, user_id)
+            if user is None:
+                return [], []
+            authorized = accessible_accounts(db, user, "email.account.list")
+            active = [service.public_account(c) for c in authorized]
+            usable = [c for c in authorized if c.is_enabled and c.secret_ciphertext and c.status not in ("authorization_required", "policy_blocked")
+                      and c.provider in (*service.ADAPTERS.keys(), "imap")]
+            return [{**service.public_account(c), "owner_id": str(c.user_id),
+                     "ownership": "personal" if c.user_id == user.id else "shared"} for c in usable], active
     except EmailProviderError:  # not a user id at all: no account
         return [], []
 
@@ -239,7 +302,7 @@ def _resolve_choice(message: str, candidates: list[str], usable: list[dict]) -> 
 
 
 async def run_email_turn(*, user_id: str, message: str, last_reference_context: dict | None,
-                         timezone_name: str | None, complete_json, shared_mailbox_available=lambda: False,
+                         timezone_name: str | None, complete_json,
                          now: datetime | None = None) -> EmailTurnOutcome | None:
     """None = not a mailbox request: the caller continues with the general agent."""
     tz = resolve_timezone(timezone_name)
@@ -269,8 +332,6 @@ async def run_email_turn(*, user_id: str, message: str, last_reference_context: 
 
     usable, active = await asyncio.to_thread(_accounts, user_id)
     if not active:
-        if await asyncio.to_thread(shared_mailbox_available):
-            return None  # the administrator's shared mailbox tools keep handling it, as before
         return EmailTurnOutcome(answer=NO_ACCOUNT_ANSWER)
     if "yahoo" in request.providers and not any(a["provider"] == "yahoo" for a in usable):
         return EmailTurnOutcome(answer="La connexion Yahoo Mail n'est pas encore disponible dans ORBIT "
@@ -331,8 +392,29 @@ def _request_from_state(state: dict) -> EmailRequest:
     return request
 
 
+async def _account_busy(user_id: str, account: dict, tool: str) -> EmailTurnOutcome:
+    """The account lease was not obtained in time (another read or summary of
+    this mailbox is running). Nothing was read: no provider call, no data,
+    no bypass of the lease - a controlled outcome instead of an HTTP 500."""
+    logger.info("email account busy: lease not acquired (tool=%s)", tool)
+    await asyncio.to_thread(_audit_email, user_id, account["id"], "EMAIL_CHAT_ACCOUNT_BUSY", "ERROR", "account_lease_timeout")
+    return EmailTurnOutcome(answer=ACCOUNT_BUSY_ANSWER, degraded=True,
+                            tool_trace=[{"tool": tool, "arguments": {"provider": account["provider"]},
+                                         "decision": "ERROR", "reason": "account_busy"}])
+
+
 async def _fetch_and_answer(user_id: str, account: dict, request: EmailRequest, tz, complete_json, now: datetime,
                             cursor: str | None = None) -> EmailTurnOutcome:
+    async with AsyncExitStack() as stack:
+        try:  # only the lease acquisition is caught here, never the work under it
+            await stack.enter_async_context(async_account_lock(account["id"]))
+        except AccountLockTimeout:
+            return await _account_busy(user_id, account, "email_search" if request.is_search else "email_list_recent")
+        return await _fetch_and_answer_locked(user_id, account, request, tz, complete_json, now, cursor)
+
+
+async def _fetch_and_answer_locked(user_id: str, account: dict, request: EmailRequest, tz, complete_json, now: datetime,
+                                   cursor: str | None = None) -> EmailTurnOutcome:
     query, limit = _query(request, now)
     recent = not request.is_search
     tool = "email_list_recent" if recent else "email_search"
@@ -343,10 +425,24 @@ async def _fetch_and_answer(user_id: str, account: dict, request: EmailRequest, 
 
     def _search():
         with SessionLocal() as db:
-            return service.search(db, user_id, account["id"], query, cursor, recent=recent)
+            user = db.get(User, user_id)
+            row = db.get(EmailConnection, account["id"])
+            if user is None or row is None or not allowed(db, user, row, "email.search"):
+                _audit_email(user_id, account["id"], "EMAIL_CHAT_SEARCH", "DENY", "email.search")
+                raise EmailProviderError("account_not_found")
+            _audit_email(user_id, account["id"], "EMAIL_CHAT_SEARCH")
+            if row.provider == "imap":
+                hits = service.imap_search(db, row.user_id, row.id, text=query.text or "", sender=query.from_address or "",
+                                           limit=query.limit)
+                from app.connectivity.email_accounts.service import make_ref
+                return {"items": [{"ref": make_ref(row.id, hit["uid"]), "message_id": hit["uid"], "sender": {"address": hit.get("from"), "name": None},
+                                   "subject": hit.get("subject"), "received_at": hit.get("date"), "has_attachments": False,
+                                   "attachments": [], "snippet": "", "web_link": None} for hit in hits],
+                        "next_cursor": None, "limit": query.limit}
+            return service.search(db, row.user_id, row.id, query, cursor, recent=recent)
 
     try:
-        page = await asyncio.to_thread(_search)
+        page = await _provider_thread_while_locked(_search)
     except EmailProviderError as error:
         trace.append({"tool": tool, "arguments": {"provider": account["provider"], "limit": limit, "filters": filters},
                       "decision": "ERROR", "reason": error.code})
@@ -358,13 +454,14 @@ async def _fetch_and_answer(user_id: str, account: dict, request: EmailRequest, 
     summarize = request.summarize or limit == 1
     to_read = items[: get_settings().email_max_summarize] if summarize else []
     cards = [{"ref": i["ref"], "web_link": i.get("web_link"), "status": "listed",
-              "facts": {"sender": i.get("sender"), "subject": i.get("subject"), "received_at": i.get("received_at"),
+              "facts": {"message_id": i.get("message_id"), "sender": i.get("sender"), "subject": i.get("subject"), "received_at": i.get("received_at"),
                         "is_unread": i.get("is_unread"), "has_attachments": i.get("has_attachments"),
                         "attachments": [], "snippet": i.get("snippet")},
               "ai": None, "deadlines": [], "suggestions": []} for i in items]
     notices = []
+    summarized = read_count = 0
     if to_read:
-        started, read_count, summarized = time.monotonic(), 0, 0
+        started = time.monotonic()
         llm_down = False
         for card in cards[: len(to_read)]:
             if time.monotonic() - started > SUMMARY_BUDGET_SECONDS:
@@ -373,10 +470,28 @@ async def _fetch_and_answer(user_id: str, account: dict, request: EmailRequest, 
 
             def _read(ref=card["ref"]):
                 with SessionLocal() as db:
-                    return service.get_message(db, user_id, ref)
+                    user = db.get(User, user_id)
+                    ref_connection, _ = service.parse_ref(ref)
+                    row = db.get(EmailConnection, ref_connection)
+                    if user is None or row is None or not allowed(db, user, row, "email.read"):
+                        _audit_email(user_id, account["id"], "EMAIL_CHAT_READ", "DENY", "email.read")
+                        raise EmailProviderError("message_not_found")
+                    if not allowed(db, user, row, "email.summarize"):
+                        _audit_email(user_id, account["id"], "EMAIL_CHAT_SUMMARIZE", "DENY", "email.summarize")
+                        raise EmailProviderError("message_not_found")
+                    _audit_email(user_id, account["id"], "EMAIL_CHAT_READ")
+                    _audit_email(user_id, account["id"], "EMAIL_CHAT_SUMMARIZE")
+                    if row.provider == "imap":
+                        _, uid = service.parse_ref(ref)
+                        hit = service.imap_read(db, row.user_id, row.id, uid)
+                        return {"message": {"ref": ref, "message_id": hit.get("uid"), "sender": {"address": hit.get("from"), "name": None},
+                                             "subject": hit.get("subject"), "received_at": hit.get("date"),
+                                             "body_text": hit.get("body"), "snippet": "", "attachments": [],
+                                             "has_attachments": False, "body_source": "imap"}}
+                    return service.get_message(db, row.user_id, ref)
 
             try:
-                message = (await asyncio.to_thread(_read))["message"]
+                message = (await _provider_thread_while_locked(_read))["message"]
                 read_count += 1
             except EmailProviderError as error:
                 card["status"] = "error"
@@ -393,6 +508,17 @@ async def _fetch_and_answer(user_id: str, account: dict, request: EmailRequest, 
                 card["status"] = "facts_only"
                 card["note"] = "Aucun corps lisible dans cet email."
                 continue
+            def _may_summarize():
+                with SessionLocal() as db:
+                    actor = db.get(User, user_id)
+                    row = db.get(EmailConnection, account["id"])
+                    return bool(actor and row and allowed(db, actor, row, "email.summarize"))
+            if not await asyncio.to_thread(_may_summarize):
+                await asyncio.to_thread(_audit_email, user_id, account["id"], "EMAIL_CHAT_SUMMARIZE", "DENY", "email.summarize")
+                card["status"] = "error"
+                card["error"] = "Accès refusé à la synthèse de ce compte email."
+                continue
+            await asyncio.to_thread(_audit_email, user_id, account["id"], "EMAIL_CHAT_SUMMARIZE")
             try:
                 summary = await summarize_message(message, complete_json)
             except Exception as exc:  # noqa: BLE001 - LLMServiceError or a bad answer: facts stay
@@ -425,6 +551,23 @@ async def _fetch_and_answer(user_id: str, account: dict, request: EmailRequest, 
         "items": shown, "total_examined": len(cards), "report": report, "notices": notices,
         "has_more": bool(page.get("next_cursor")),
     }
+    # Close the revoke-during-turn race: a suspension is committed without
+    # waiting for this lease, so it may appear while the provider or local
+    # model request was in flight. Nothing read is returned after it.
+    def _still_allowed():
+        with SessionLocal() as db:
+            actor = db.get(User, user_id)
+            row = db.get(EmailConnection, account["id"])
+            needed = ["email.account.list", "email.search"]
+            if read_count:
+                needed.append("email.read")
+            if summarized:
+                needed.append("email.summarize")
+            return bool(actor and row and all(allowed(db, actor, row, p) for p in needed))
+    if not await asyncio.to_thread(_still_allowed):
+        await asyncio.to_thread(_audit_email, user_id, account["id"], "EMAIL_CHAT_RESULT", "DENY", "access_changed_during_turn")
+        return EmailTurnOutcome(answer="L’accès à ce compte email a changé pendant la demande. Relancez-la si nécessaire.",
+                                degraded=True)
     reference = {"kind": "email_results", "connection_id": account["id"], "refs": [c["ref"] for c in shown],
                  "next_cursor": page.get("next_cursor"), "request": _request_state(request)}
     return EmailTurnOutcome(answer=_answer_text(results, tz), tool_trace=trace, email_results=results,
@@ -501,30 +644,75 @@ async def _follow_up(user_id: str, message: str, context: dict, tz, complete_jso
 
 
 async def _detail(user_id: str, account: dict, ref: str, tz, complete_json) -> EmailTurnOutcome:
+    async with AsyncExitStack() as stack:
+        try:  # only the lease acquisition is caught here, never the work under it
+            await stack.enter_async_context(async_account_lock(account["id"]))
+        except AccountLockTimeout:
+            return await _account_busy(user_id, account, "email_get_message")
+        return await _detail_locked(user_id, account, ref, tz, complete_json)
+
+
+async def _detail_locked(user_id: str, account: dict, ref: str, tz, complete_json) -> EmailTurnOutcome:
     def _read():
         with SessionLocal() as db:
-            return service.get_message(db, user_id, ref)
+            actor = db.get(User, user_id)
+            connection_id, _ = service.parse_ref(ref)
+            row = db.get(EmailConnection, connection_id)
+            if actor is None or row is None or not allowed(db, actor, row, "email.read"):
+                _audit_email(user_id, connection_id, "EMAIL_CHAT_READ", "DENY", "email.read")
+                raise EmailProviderError("message_not_found")
+            _audit_email(user_id, connection_id, "EMAIL_CHAT_READ")
+            if row.provider == "imap":
+                _, uid = service.parse_ref(ref)
+                hit = service.imap_read(db, row.user_id, row.id, uid)
+                return {"message": {"ref": ref, "message_id": hit.get("uid"), "sender": {"address": hit.get("from"), "name": None},
+                                     "subject": hit.get("subject"), "received_at": hit.get("date"),
+                                     "body_text": hit.get("body"), "snippet": "", "attachments": [],
+                                     "has_attachments": False, "body_source": "imap"}}
+            return service.get_message(db, row.user_id, ref)
 
     try:
-        message = (await asyncio.to_thread(_read))["message"]
+        message = (await _provider_thread_while_locked(_read))["message"]
     except EmailProviderError as error:
         return EmailTurnOutcome(answer=error.user_message, degraded=True,
                                 tool_trace=[{"tool": "email_get_message", "arguments": {"provider": account["provider"]},
                                              "decision": "ERROR", "reason": error.code}])
     card = {"ref": message["ref"], "web_link": message.get("web_link"), "status": "facts_only",
-            "facts": {"sender": message.get("sender"), "subject": message.get("subject"),
+            "facts": {"message_id": message.get("message_id"), "sender": message.get("sender"), "subject": message.get("subject"),
                       "received_at": message.get("received_at"), "is_unread": message.get("is_unread"),
                       "has_attachments": message.get("has_attachments"), "attachments": message.get("attachments") or [],
                       "snippet": message.get("snippet"), "body_truncated": message.get("body_truncated")},
             "ai": None, "deadlines": [], "suggestions": []}
     notices = []
     try:
+        def _may_summarize():
+            with SessionLocal() as db:
+                actor = db.get(User, user_id)
+                row = db.get(EmailConnection, account["id"])
+                return bool(actor and row and allowed(db, actor, row, "email.summarize"))
+        if not await asyncio.to_thread(_may_summarize):
+            await asyncio.to_thread(_audit_email, user_id, account["id"], "EMAIL_CHAT_SUMMARIZE", "DENY", "email.summarize")
+            raise EmailProviderError("message_not_found")
+        await asyncio.to_thread(_audit_email, user_id, account["id"], "EMAIL_CHAT_SUMMARIZE")
         summary = await summarize_message(message, complete_json)
         card.update({"status": "summarized", "deadlines": summary["deadlines"], "suggestions": summary["suggestions"],
                      "ai": {k: summary[k] for k in ("summary", "requests", "decisions", "needs_action")}})
     except Exception as exc:  # noqa: BLE001
         logger.warning("email summary failed: %s", type(exc).__name__)
         notices.append("Le modèle IA local n'a pas pu résumer : seuls les faits fournis par la boîte mail sont affichés.")
+
+    # Whatever happened to the summary, the message facts were read: a
+    # suspension committed meanwhile means nothing is returned.
+    def _still_allowed():
+        with SessionLocal() as db:
+            actor = db.get(User, user_id)
+            row = db.get(EmailConnection, account["id"])
+            needed = ("email.read", "email.summarize") if card["ai"] else ("email.read",)
+            return bool(actor and row and all(allowed(db, actor, row, p) for p in needed))
+    if not await asyncio.to_thread(_still_allowed):
+        await asyncio.to_thread(_audit_email, user_id, account["id"], "EMAIL_CHAT_RESULT", "DENY", "access_changed_during_turn")
+        return EmailTurnOutcome(answer="L’accès à ce compte email a changé pendant la demande. Relancez-la si nécessaire.",
+                                degraded=True)
     results = {"type": "email_results", "version": 1,
                "account": {k: account[k] for k in ("id", "provider", "provider_label", "email_address", "label")},
                "query": {"limit": 1, "limit_is_default": False, "period": None, "unread_only": False, "from": None,

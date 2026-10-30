@@ -15,7 +15,7 @@ from app.services.embedding_worker import run_embedding_worker
 from app.services.extraction_worker import run_extraction_worker
 from app.connectivity.email_accounts.retention import run_email_retention_worker
 from app.routers import (
-    admin, audit, auth, chat, connectivity, documents, email_accounts, runtime, sources, websearch, workspaces,
+    admin, audit, auth, chat, connectivity, documents, email_accounts, email_permissions, runtime, sources, websearch, workspaces,
 )
 from app.services.source_scanner import run_source_scanner
 from app.services.vision_worker import run_vision_worker
@@ -35,6 +35,11 @@ logger = logging.getLogger("orbitia")
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     run_privileged_migration(get_migration_engine(), settings)
+    from app.agent.email_turn import EmailModelConfigurationError, validate_email_model_config
+    try:
+        validate_email_model_config()
+    except EmailModelConfigurationError:
+        logger.error("email summaries disabled: local model endpoint/model configuration is not approved")
     try:
         # Copy only, never deletes: see app/connectivity/email_accounts/legacy.py.
         from app.connectivity.email_accounts.legacy import migrate_legacy_gmail_accounts
@@ -106,6 +111,7 @@ app.include_router(runtime.router)
 app.include_router(websearch.router)
 app.include_router(connectivity.router)
 app.include_router(email_accounts.router)
+app.include_router(email_permissions.router)
 
 
 @app.get("/health")

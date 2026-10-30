@@ -38,9 +38,41 @@ def test_providers_are_listed_and_yahoo_stays_disabled(db, make_test_user, fake)
     user = make_test_user(username="routes_providers", role="EMPLOYEE")
     body = client_for(db, {"user": user}).get("/api/connectivity/email-providers").json()
     providers = {p["provider"]: p for p in body["providers"]}
-    assert set(providers) == {"gmail", "outlook", "yahoo"}
+    assert set(providers) == {"gmail", "outlook", "yahoo", "imap"}
     assert providers["gmail"]["configured"] and providers["outlook"]["configured"]
     assert providers["yahoo"]["enabled"] is False and providers["yahoo"]["status"] == "not_configured"
+
+
+def test_imap_account_is_verified_encrypted_private_and_disconnectable(db, make_test_user, fake, monkeypatch):
+    from app.connectivity.email_accounts import crypto, imap
+    from app.models.email_connection import EmailConnection
+    from sqlalchemy import select
+
+    class FakeIMAP:
+        def logout(self): return "BYE", []
+
+    monkeypatch.setattr(imap, "connect", lambda *_args, **_kwargs: FakeIMAP())
+    owner = make_test_user(username="imap_owner", role="EMPLOYEE")
+    other = make_test_user(username="imap_other", role="HR")
+    client = client_for(db, {"user": owner})
+    secret = "unit-test-app-password"
+    response = client.post("/api/connectivity/email-accounts/imap", json={
+        "email_address": "owner@example.test", "label": "Work", "host": "imap.example.test",
+        "port": 993, "tls_mode": "implicit_tls", "username": "owner@example.test", "password": secret,
+    })
+    assert response.status_code == 200, response.text
+    account = response.json()["account"]
+    assert account["provider"] == "imap"
+    assert secret not in response.text
+    row = db.scalars(select(EmailConnection).where(EmailConnection.id == account["id"])).one()
+    assert secret not in row.secret_ciphertext
+    credentials = crypto.decrypt(crypto.context(row.id, row.user_id, "imap"), row.secret_ciphertext)
+    assert credentials["password"] == secret
+    assert client_for(db, {"user": other}).post(
+        f"/api/connectivity/email-accounts/{account['id']}/imap/search", json={}).status_code == 404
+    disconnected = client.delete(f"/api/connectivity/email-accounts/{account['id']}")
+    assert disconnected.status_code == 200
+    assert db.get(EmailConnection, row.id).secret_ciphertext is None
 
 
 def test_oauth_round_trip_sets_and_clears_the_browser_binding_cookie(db, make_test_user, fake):

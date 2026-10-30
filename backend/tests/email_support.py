@@ -44,6 +44,8 @@ def email_settings(**overrides):
         outlook_oauth_authority="common", yahoo_mail_enabled=False,
         email_token_encryption_key=TEST_KEY, email_default_timezone="Africa/Tunis",
         email_frontend_redirect_uri="http://localhost:8081/connectivity",
+        llm_base_url="http://host.docker.internal:8096",
+        llm_model_name="Qwen3-30B-A3B-Instruct-2507",
     )
     values.update(overrides)
     return get_settings().model_copy(update=values)

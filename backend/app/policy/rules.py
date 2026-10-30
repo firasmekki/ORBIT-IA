@@ -47,6 +47,10 @@ ALL_TOOLS: frozenset[str] = frozenset(
     }
 )
 
+# Resource actions are evaluated against an individual EmailConnection by
+# app.policy.email_access; they are deliberately not role-wide permissions.
+EMAIL_PERMISSIONS = frozenset({"email.account.list", "email.search", "email.read", "email.summarize"})
+
 _BASE_TOOLS = {
     "search_documents",
     "get_document",
