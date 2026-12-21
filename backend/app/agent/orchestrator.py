@@ -59,6 +59,8 @@ from app.agent.document_metrics import (
 )
 from app.agent.image_turn import format_vision_answer, needs_more_than_the_image, visual_context_block
 from app.agent.web_answer import load_web_config, run_web_turn, unavailable_note, web_unavailable_reason
+from app.agent import turn_stream
+from app.core import turn_metrics
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.agent.email_turn import run_email_turn
@@ -460,16 +462,18 @@ async def run_agent_turn(
     if search_mode == "local":  # internal re-entry: documents only
         route = Route(LOCAL_DOCUMENTS, True, False, "documents uniquement")
     else:
-        route = await route_question(
-            message,
-            web_decision=web_decision,
-            complete_json=complete_json,
-            pending_context=last_reference_context,
-            workspace_index=bool(workspace_index) or client_file_content is not None or client_files is not None,
-            has_image=image_observation is not None,
-            previous_question=_previous_question(history),
-            web_auto=web_config.enabled and web_config.trigger == "auto",
-        )
+        with turn_metrics.stage("classification"):
+            route = await route_question(
+                message,
+                web_decision=web_decision,
+                complete_json=complete_json,
+                pending_context=last_reference_context,
+                workspace_index=bool(workspace_index) or client_file_content is not None or client_files is not None,
+                has_image=image_observation is not None,
+                previous_question=_previous_question(history),
+                web_auto=web_config.enabled and web_config.trigger == "auto",
+            )
+        turn_metrics.set_route(route.intent)
     logger.info("route intent=%s by=%s reason=%s", route.intent, route.decided_by, route.reason)
     if route.reply is not None:
         return AgentTurnResult(answer=route.reply, answer_mode="direct")
@@ -707,9 +711,11 @@ async def run_agent_turn(
                 if variation is not None:
                     return variation
 
-            early_result = await _ground_with_search(
-                session, message, tool_trace, sources_by_doc, messages, reference_context_holder, evidence
-            )
+            turn_stream.emit_stage("Recherche dans vos documents…")
+            with turn_metrics.stage("document_retrieval"):
+                early_result = await _ground_with_search(
+                    session, message, tool_trace, sources_by_doc, messages, reference_context_holder, evidence
+                )
             if early_result is not None:
                 return early_result
 
@@ -722,8 +728,10 @@ async def run_agent_turn(
                 messages.append({"role": "system", "content": _comparison_instructions(message)})
 
             executed_calls: set[str] = set()
+            turn_stream.emit_stage("Rédaction de la réponse…")
             for _ in range(MAX_TOOL_ITERATIONS):
-                assistant_message = await chat_completion(messages, tools=tools_schema)
+                with turn_metrics.stage("llm_answer"):
+                    assistant_message = await chat_completion(messages, tools=tools_schema)
                 tool_calls = assistant_message.get("tool_calls") or []
 
                 if not tool_calls:
@@ -2658,11 +2666,13 @@ async def _answer_from_model(route: Route, history: list[dict], message: str, *,
     system = GENERAL_SYSTEM_PROMPT if general else DIRECT_SYSTEM_PROMPT
     if web_note:
         system += " La recherche Web n'a pas été effectuée : précise que les informations récentes ne sont pas vérifiées."
+    turn_stream.emit_stage("Rédaction de la réponse…")
     try:
-        reply = await chat_completion(
-            [{"role": "system", "content": system}, *history[-6:], {"role": "user", "content": message}],
-            max_tokens=1400,
-        )
+        with turn_stream.answer_phase(), turn_metrics.stage("llm_answer"):
+            reply = await chat_completion(
+                [{"role": "system", "content": system}, *history[-6:], {"role": "user", "content": message}],
+                max_tokens=1400,
+            )
     except LLMServiceError as exc:
         return _llm_unavailable_result(exc, [])
     answer = (reply.get("content") or "").strip() or "Je n'ai pas pu formuler de réponse."

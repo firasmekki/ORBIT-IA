@@ -13,7 +13,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.agent.orchestrator as orchestrator
-from app.agent.web_answer import WEB_REVIEW_PROMPT, WEB_SYSTEM_PROMPT, run_web_turn, sanitize_answer
+from app.agent.web_answer import WEB_SYSTEM_PROMPT, run_web_turn, sanitize_answer
 from app.core.database import get_db
 from app.core.deps import get_current_user
 from app.models.audit import AuditLog
@@ -228,9 +228,13 @@ def test_web_question_searches_reads_pages_and_cites(monkeypatch, http):
     assert first["url"] == "https://www.energie.gov.tn/loi-2026-12" and first["domain"] == "energie.gov.tn"
     assert first["fetch_status"] == "fetched" and first["published"] == "2026-08-30" and first["accessed_at"]
     assert first["provider"] == "Brave Search"
-    assert "[W1] [Loi 2026-12](https://www.energie.gov.tn/loi-2026-12)" in result.answer
-    assert "requête envoyée : « Quelles sont les dernières" in result.answer
     assert "[W1]" in result.answer and "[W2]" not in result.answer
+    # The sources travel apart (shown beside the answer): no technical footer
+    # or internal processing message in the answer itself.
+    for internal in ("Sources Web", "requête envoyée", "Brave Search", "en cache", "Une page lue", "brouillon",
+                     "valeurs non justifiées", "ne cite aucune page"):
+        assert internal not in result.answer
+    assert len(turn.prompts) == 1  # one model call writes the answer: no second "review" call
 
 
 # 3. hybrid: documents + web, kept apart
@@ -244,8 +248,9 @@ def test_hybrid_compares_documents_and_web_sources(monkeypatch, http):
     assert ("search_documents", {"query": "Compare les exigences de ma consultation avec les dernières exigences officielles disponibles", "top_k": 5}) in turn.calls
     kinds = {s["citation"]: s["kind"] for s in result.sources}
     assert kinds == {"W1": "web", "D1": "local"}  # only the sources the answer cites (W2 was not)
-    assert "**Sources Web**" in result.answer and "**Documents locaux**" in result.answer
-    assert "- [D1] noveau consultation/Consultation.pdf, page 3" in result.answer
+    local = next(s for s in result.sources if s["kind"] == "local")
+    assert local["relative_path"] == "noveau consultation/Consultation.pdf" and local["page"] == 3
+    assert "Documents locaux" not in result.answer and "Sources Web" not in result.answer
 
 
 # 4. Google not configured: no call, said so
@@ -354,7 +359,7 @@ def test_unreadable_page_is_flagged_and_snippet_is_not_sent_as_evidence(monkeypa
     http()
     turn = Turn(monkeypatch, _config())
     result = turn.say("Quelles sont les dernières évolutions de la réglementation énergétique en Tunisie ?")
-    assert len(turn.prompts) == 2
+    assert len(turn.prompts) == 1
     sources_block = turn.prompts[0][1]["content"]
     assert "[W1] (Web) Loi 2026-12" in sources_block
     assert "ANME - nouvelles exigences" not in sources_block
@@ -464,7 +469,7 @@ def test_answer_comes_from_the_local_model_with_the_untrusted_data_rule(monkeypa
     mock = http()
     turn = Turn(monkeypatch, _config())
     turn.say("Quelles sont les dernières évolutions de la réglementation énergétique en Tunisie ?")
-    assert len(turn.prompts) == 2 and turn.prompts[0][0]["content"].startswith(WEB_SYSTEM_PROMPT[:40])
+    assert len(turn.prompts) == 1 and turn.prompts[0][0]["content"].startswith(WEB_SYSTEM_PROMPT[:40])
     assert "DONNÉE NON FIABLE" in turn.prompts[0][0]["content"]
     assert mock.hosts() <= {"api.search.brave.com", "www.energie.gov.tn", "www.anme.tn"}  # no cloud LLM called
     from app.agent import llm_client
@@ -514,7 +519,7 @@ def test_followup_search_reads_alternate_primary_after_robots_block(monkeypatch,
     assert any("committee.iso.org/news-2.html" in url for url in reads)
 
 
-def test_review_pass_corrects_stale_claim_using_read_page(monkeypatch, http):
+def test_stale_latest_claim_is_corrected_from_the_read_page_in_one_model_call(monkeypatch, http):
     from app.agent import web_answer as web_answer_module
     from app.websearch.fetcher import FetchedPage
     result_page = WebResult("ISO committee announcement", "https://committee.iso.org/news-2.html",
@@ -524,16 +529,18 @@ def test_review_pass_corrects_stale_claim_using_read_page(monkeypatch, http):
     outcome = WebSearchOutcome(status="ok", provider="searxng", provider_label="SearXNG",
         query="ISO 9001 official publication", results=[result_page], pages={result_page.url: page})
     monkeypatch.setattr(web_answer_module, "_search", lambda *args, **kwargs: outcome)
+    calls = []
     async def answer(messages, **kwargs):
-        if messages[0]["content"] == WEB_REVIEW_PROMPT:
-            return {"content": "ISO 9001:2015 est la dernière version publiée [W1]."}
+        calls.append(messages)
         return {"content": "ISO 9001:2015 est la dernière version publiée [W1]."}
     result = asyncio.run(run_web_turn(session=None, decision=SearchDecision(WEB, True, False, "current"),
         config=_config(provider="searxng"), message="Quelle est la dernière version officielle de la norme ISO 9001 ?",
         user_id="u1", tool_trace=[], call_tool=None, record_tool_call=None, chat_completion=answer))
+    assert len(calls) == 1
     assert "ISO 9001:2026" in result.answer and "2015 est la dernière" not in result.answer
     assert "16 September 2026" in result.answer
-    assert "contredit le brouillon" in result.answer
+    assert "n'est donc plus la dernière version" in result.answer
+    assert "brouillon" not in result.answer and "Une page lue" not in result.answer
     assert "les valeurs absentes des documents" not in result.answer
 
 
@@ -542,7 +549,8 @@ def test_version_conflict_gate_refuses_older_latest_claim():
     source = {"citation": "W1", "_content": "ISO 9001:2026 was published on 16 September 2026."}
     answer = "ISO 9001:2015 is the latest version [W1]."
     corrected = _correct_older_latest_claim(answer, [source])
-    assert "ISO 9001:2026" in corrected and "contredit le brouillon" in corrected
+    assert "ISO 9001:2026" in corrected and "n'est donc plus la dernière version" in corrected
+    assert "brouillon" not in corrected
 
 
 def test_publication_date_day_is_kept_only_when_full_date_is_in_evidence():

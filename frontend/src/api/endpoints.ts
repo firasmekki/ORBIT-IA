@@ -1,5 +1,6 @@
-import { api } from './client'
+import { ApiError, api } from './client'
 import { browserTimeZone } from '../lib/emailAccounts'
+import { readEventStream, type ChatStreamEvent } from '../lib/chatStream'
 import type {
   AdminStats,
   AlertPage,
@@ -269,7 +270,18 @@ export function sendChatMessage(
   /** "folder": those folders only; "recursive": with sub-folders; "all": every workspace. */
   scopeMode: ScopeMode = 'recursive',
 ) {
-  return api.post<ChatResponse>('/chat', {
+  return api.post<ChatResponse>('/chat', chatBody(message, conversationId, workspaceId, image, folderScope, scopeMode))
+}
+
+function chatBody(
+  message: string,
+  conversationId?: string,
+  workspaceId?: string,
+  image?: { mime_type: string; data_base64: string },
+  folderScope?: string[],
+  scopeMode: ScopeMode = 'recursive',
+) {
+  return {
     message,
     conversation_id: conversationId ?? null,
     workspace_id: workspaceId ?? null,
@@ -278,7 +290,44 @@ export function sendChatMessage(
     scope_mode: scopeMode,
     // "aujourd'hui" / "cette semaine" in a mailbox question = the user's own day
     timezone: browserTimeZone() ?? null,
+  }
+}
+
+export const STREAM_INTERRUPTED =
+  'La connexion a été interrompue avant la fin de la réponse. Elle sera enregistrée dans la conversation dès qu’elle sera prête.'
+
+/** sendChatMessage, answered as it is produced (/api/chat/stream): `onEvent`
+ * gets each step and each piece of the answer; resolves to the same
+ * ChatResponse, whose message replaces that provisional text. A server
+ * without the streaming endpoint (404/405): the same request through /chat. */
+export async function streamChatMessage(
+  message: string,
+  conversationId: string | undefined,
+  workspaceId: string | undefined,
+  image: { mime_type: string; data_base64: string } | undefined,
+  folderScope: string[] | undefined,
+  scopeMode: ScopeMode,
+  onEvent: (event: ChatStreamEvent) => void,
+): Promise<ChatResponse> {
+  const body = chatBody(message, conversationId, workspaceId, image, folderScope, scopeMode)
+  let response: Response
+  try {
+    response = await api.postStream('/chat/stream', body)
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
+      return api.post<ChatResponse>('/chat', body)
+    }
+    throw err
+  }
+  const end: { response?: ChatResponse; failure?: ApiError } = {}
+  await readEventStream(response.body as ReadableStream<Uint8Array>, (event) => {
+    if (event.type === 'done') end.response = event.response as ChatResponse
+    else if (event.type === 'error') end.failure = new ApiError(event.status, event.detail)
+    else onEvent(event)
   })
+  if (end.failure) throw end.failure
+  if (!end.response) throw new ApiError(0, STREAM_INTERRUPTED)
+  return end.response
 }
 
 export function resumeChatMessage(payload: {

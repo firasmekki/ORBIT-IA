@@ -1552,6 +1552,18 @@ details.tool-trace summary {
   animation-delay: 0.3s;
 }
 
+/* The current step of a running turn ("Recherche sur Internet…"). */
+.stream-stage {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+/* The answer while it is being written: provisional until the final message. */
+.msg-streaming {
+  opacity: 0.92;
+}
+
 @keyframes typing-bounce {
   0%,
   60%,

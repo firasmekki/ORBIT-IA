@@ -6,8 +6,9 @@ import {
   getLlmStatus,
   getVisionStatus,
   listConversations,
-  sendChatMessage,
+  streamChatMessage,
 } from '../api/endpoints'
+import { NO_PROGRESS, applyProgress, type ChatProgress } from '../lib/chatStream'
 import { ApiError } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import { ConfidentialityBadge, DecisionBadge } from '../components/Badges'
@@ -44,6 +45,9 @@ export function ChatPage() {
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null)
   const imagePickerRef = useRef<HTMLInputElement>(null)
   const [sending, setSending] = useState(false)
+  // While a turn runs: its current step, then the answer as it is written
+  // (provisional - replaced by the saved, verified message at the end).
+  const [progress, setProgress] = useState<ChatProgress>(NO_PROGRESS)
   const [error, setError] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [showDeleteModal, setShowDeleteModal] = useState(false)
@@ -142,7 +146,7 @@ export function ChatPage() {
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [messages, sending])
+  }, [messages, sending, progress])
 
   useEffect(() => {
     if (!successMessage) return
@@ -288,16 +292,18 @@ export function ChatPage() {
     }
     setMessages((prev) => [...prev, optimisticUser])
     setInput('')
+    setProgress(NO_PROGRESS)
     setSending(true)
 
     try {
-      const response = await sendChatMessage(
+      const response = await streamChatMessage(
         displayedText,
         activeId ?? undefined,
         workspaceId ?? undefined,
         imagePayload,
         folderScope,
         scopeMode,
+        (event) => setProgress((current) => applyProgress(current, event)),
       )
       setImageFile(null)
       setActiveId(response.conversation_id)
@@ -321,6 +327,7 @@ export function ChatPage() {
       ])
     } finally {
       setSending(false)
+      setProgress(NO_PROGRESS)
     }
   }
 
@@ -648,7 +655,6 @@ export function ChatPage() {
                                   {s.domain}
                                   {s.published ? ` · publié : ${s.published.slice(0, 10)}` : ''}
                                   {s.accessed_at ? ` · consulté le ${s.accessed_at.slice(0, 10)}` : ''}
-                                  {s.provider ? ` · via ${s.provider}` : ''}
                                 </div>
                                 {href && <div className="source-item-url mono">{href}</div>}
                                 <div className="source-item-excerpt">{s.excerpt}</div>
@@ -680,12 +686,23 @@ export function ChatPage() {
             {sending && (
               <div className="msg-row assistant">
                 <div className="msg-avatar">IA</div>
-                <div className="msg-bubble">
-                  <div className="typing-indicator">
-                    <span />
-                    <span />
-                    <span />
-                  </div>
+                <div className={`msg-bubble${progress.text ? ' msg-markdown msg-streaming' : ''}`} aria-busy="true">
+                  {progress.text ? (
+                    <MarkdownMessage content={progress.text} />
+                  ) : (
+                    <>
+                      <div className="typing-indicator">
+                        <span />
+                        <span />
+                        <span />
+                      </div>
+                      {progress.stage && (
+                        <div className="stream-stage" role="status">
+                          {progress.stage}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               </div>
             )}

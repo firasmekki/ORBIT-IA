@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -7,6 +8,8 @@ from typing import Annotated
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.agent.local_files import MAX_SEARCH_FILES, MAX_SEARCH_TOTAL_BYTES, is_safe_relative_path
@@ -23,11 +26,13 @@ from app.agent.vision_client import (
 from app.core.config import get_settings
 from app.agent.intent import detect_keyword_intent, detect_search_intent
 from app.agent.orchestrator import AgentTurnResult, run_agent_turn
+from app.agent import turn_stream
+from app.core import turn_metrics
 from app.core.activity import foreground_turn
 from app.core.alert_service import create_alert, security_event_key
 from app.core.secrets_filter import redact_payload, redact_secrets
 from app.core.audit_logger import log_event
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.deps import get_current_user
 from app.models.alert import Alert
 from app.models.audit import AuditLog
@@ -58,19 +63,24 @@ HISTORY_LIMIT = 8
 
 async def _timed_turn(username: str, **kwargs) -> AgentTurnResult:
     """run_agent_turn with its start, end and duration logged - the model
-    calls inside it are logged one by one by model_provider."""
+    calls inside it are logged one by one by model_provider - plus one
+    "chat turn metrics" line: route, time to first token, time per stage,
+    model calls, external requests, cache hits (app/core/turn_metrics.py)."""
     started = time.monotonic()
     logger.info("chat turn start user=%s folders=%d", username, len(kwargs.get("folder_scope") or []))
-    try:
-        with foreground_turn():
-            result = await run_agent_turn(**kwargs)
-    except Exception:
-        logger.info("chat turn end user=%s failed after %.1fs", username, time.monotonic() - started)
-        raise
-    logger.info(
-        "chat turn end user=%s duration=%.1fs sources=%d degraded=%s",
-        username, time.monotonic() - started, len(result.sources or []), result.degraded,
-    )
+    with turn_metrics.measure_turn() as metrics:
+        try:
+            with foreground_turn():
+                result = await run_agent_turn(**kwargs)
+        except Exception:
+            logger.info("chat turn end user=%s failed after %.1fs", username, time.monotonic() - started)
+            logger.info("chat turn metrics user=%s failed %s", username, metrics.summary())
+            raise
+        logger.info(
+            "chat turn end user=%s duration=%.1fs sources=%d degraded=%s",
+            username, time.monotonic() - started, len(result.sources or []), result.degraded,
+        )
+        logger.info("chat turn metrics user=%s %s", username, metrics.summary())
     return result
 
 
@@ -522,6 +532,63 @@ async def chat(
     if vision_trace is not None:  # the vision model really ran: shown first in "actions effectuées"
         result.tool_trace = [vision_trace, *result.tool_trace]
     return _persist_assistant_turn(db, conv=conv, user=user, original_message=stored_user_message, result=result)
+
+
+# Streamed turns still running after their client left: they finish and are
+# saved like any other turn (kept referenced so they are not collected).
+_detached_turns: set[asyncio.Task] = set()
+STREAM_ERROR = "Une erreur est survenue, réessayez."
+
+
+def _sse(event: dict) -> str:
+    return f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+@router.post("/chat/stream")
+async def chat_stream(payload: ChatRequest, user: User = Depends(get_current_user)) -> StreamingResponse:
+    """Exactly the turn of POST /api/chat (same checks, same persistence, same
+    audit), sent as server-sent events while it runs:
+        stage  {"label"}     a step, in words for the user ("Recherche sur Internet…")
+        delta  {"text"}      the answer as the model writes it - provisional
+        done   {"response"}  the ChatResponse /api/chat would have returned:
+                             its message replaces the provisional text (URLs,
+                             citations and numbers checked)
+        error  {"status", "detail"}  what /api/chat would have refused with
+    If the client leaves, the turn still finishes and is saved."""
+    user_id = user.id
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def run_turn() -> None:
+        # Its own session: this task can outlive the request's dependencies.
+        db = SessionLocal()
+        try:
+            owner = db.get(User, user_id)
+            with turn_stream.stream_to(queue.put_nowait):
+                response = await chat(payload, db=db, user=owner)
+            queue.put_nowait({"type": "done", "response": jsonable_encoder(response)})
+        except HTTPException as exc:
+            queue.put_nowait({"type": "error", "status": exc.status_code, "detail": exc.detail})
+        except Exception as exc:  # noqa: BLE001 - reported like /api/chat's 500, cause in the logs only
+            logger.error("chat stream turn failed: %s", type(exc).__name__)
+            queue.put_nowait({"type": "error", "status": 500, "detail": STREAM_ERROR})
+        finally:
+            db.close()
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(run_turn())
+    _detached_turns.add(task)
+    task.add_done_callback(_detached_turns.discard)
+
+    async def events():
+        yield ": ok\n\n"  # headers and a first byte at once: the chat shows it is working
+        while (event := await queue.get()) is not None:
+            yield _sse(event)
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        # X-Accel-Buffering: nginx (frontend/nginx.conf) passes each event on at once.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/chat/resume", response_model=ChatResponse)

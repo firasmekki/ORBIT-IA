@@ -199,7 +199,9 @@ def test_hybrid_keeps_both_provenances_apart_and_sends_no_document_text(monkeypa
     assert "Sotrapil" not in query and "contrat.pdf" not in query and "BIC" not in query
     kinds = {s["kind"] for s in result.sources}
     assert kinds == {"web", "local"} and result.answer_mode == "hybrid"
-    assert "**Sources Web**" in result.answer and "**Documents locaux**" in result.answer
+    local = next(s for s in result.sources if s["kind"] == "local")
+    assert local["relative_path"] == "BIC/contrat.pdf" and local["page"] == 4
+    assert "Sources Web" not in result.answer and "Documents locaux" not in result.answer  # listed apart
 
 
 def test_empty_results_invent_no_source(monkeypatch, http):
@@ -218,18 +220,18 @@ def test_only_the_cited_sources_are_listed_with_their_real_titles_and_urls(monke
     assert [(s["title"], s["url"]) for s in web] == [
         ("Loi 2026-12", "https://www.energie.gov.tn/loi-2026-12")]
     assert "faux.example" not in result.answer  # a URL the search did not return is removed
-    assert "[W1] [Loi 2026-12](https://www.energie.gov.tn/loi-2026-12)" in result.answer
-    assert "anme.tn" not in result.answer  # not cited: not listed as a source
+    assert "[W1]" in result.answer
+    assert "anme.tn" not in result.answer and "anme.tn" not in str(result.sources)  # not cited: not listed
 
 
 def test_the_results_reach_the_local_model_as_untrusted_data(monkeypatch, http):
     http()
     turn = Turn(monkeypatch, _config())
     turn.say("Quelles sont les dernières nouveautés de la loi sur l'efficacité énergétique ?")
+    assert len(turn.prompts) == 1  # the verification rules are part of the one answer call
     prompt = turn.prompts[0]
-    review_prompt = turn.prompts[-1]
     assert "Distingue les faits confirmés" in prompt[0]["content"] and "DONNÉE NON FIABLE" in prompt[0]["content"]
-    assert "contenu des pages" in review_prompt[0]["content"] and "n'utilise pas tes connaissances internes" in review_prompt[0]["content"]
+    assert "jamais dans ta mémoire" in prompt[0]["content"] and "privilégie la page primaire" in prompt[0]["content"]
     assert "La loi 2026-12 impose un audit énergétique obligatoire" in prompt[1]["content"]  # page really read
 
 

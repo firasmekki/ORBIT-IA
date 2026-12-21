@@ -5,15 +5,17 @@ model-server URLs or API keys. Keeping transport here lets the existing text
 model and optional vision model share one tested interface.
 """
 
+import json
 import logging
 import ipaddress
 import socket
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
 
-from app.core import activity
+from app.core import activity, turn_metrics
 
 logger = logging.getLogger("orbitia.inference")
 
@@ -67,6 +69,8 @@ class OpenAICompatibleProvider:
     model_name: str
     api_key: str = ""
     timeout_seconds: float = 180
+    # Test seam for chat_stream (an httpx.MockTransport); None = the network.
+    transport: httpx.AsyncBaseTransport | None = None
 
     @property
     def headers(self) -> dict[str, str]:
@@ -94,6 +98,7 @@ class OpenAICompatibleProvider:
             raise
         finally:
             activity.inference_finished(self.model_name)
+            turn_metrics.llm_call(time.monotonic() - started)
         usage = {}
         try:
             usage = response.json().get("usage") or {}
@@ -105,6 +110,64 @@ class OpenAICompatibleProvider:
             usage.get("prompt_tokens"), usage.get("completion_tokens"),
         )
         return response
+
+    async def chat_stream(self, payload: dict, on_delta: Callable[[str], None]) -> tuple[int, str]:
+        """chat(), streamed by the server: `on_delta(text)` for each fragment
+        of the answer as it is generated. Returns (HTTP status, full text).
+        Same logging as chat(), plus the time to the first token; the
+        overall timeout still bounds the whole generation."""
+        request = {"model": self.model_name, **payload, "stream": True}
+        started = time.monotonic()
+        first_token: float | None = None
+        parts: list[str] = []
+        timings: dict = {}
+        status = 0
+        logger.info("inference start model=%s max_tokens=%s stream=true", self.model_name, request.get("max_tokens"))
+        activity.inference_started(self.model_name)
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds, headers=self.headers, transport=self.transport,
+                                         trust_env=False, follow_redirects=False) as client:
+                async with client.stream("POST", f"{self.base_url.rstrip('/')}/v1/chat/completions",
+                                         json=request) as response:
+                    status = response.status_code
+                    if status >= 400:
+                        await response.aread()
+                    else:
+                        async for line in response.aiter_lines():
+                            if time.monotonic() - started > self.timeout_seconds:
+                                raise httpx.ReadTimeout("generation exceeded the timeout")
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if data == "[DONE]":
+                                break
+                            try:
+                                chunk = json.loads(data)
+                            except ValueError:
+                                continue
+                            timings = chunk.get("timings") or timings
+                            for choice in chunk.get("choices") or []:
+                                text = (choice.get("delta") or {}).get("content")
+                                if text:
+                                    if first_token is None:
+                                        first_token = time.monotonic() - started
+                                    parts.append(text)
+                                    on_delta(text)
+        except httpx.HTTPError as exc:
+            logger.info(
+                "inference end model=%s failed after %.1fs: %s", self.model_name, time.monotonic() - started,
+                type(exc).__name__,
+            )
+            raise
+        finally:
+            activity.inference_finished(self.model_name)
+            turn_metrics.llm_call(time.monotonic() - started)
+        logger.info(
+            "inference end model=%s status=%s duration=%.1fs first_token=%s prompt_tokens=%s completion_tokens=%s",
+            self.model_name, status, time.monotonic() - started,
+            f"{first_token:.1f}s" if first_token is not None else "-", timings.get("prompt_n"), timings.get("predicted_n"),
+        )
+        return status, "".join(parts)
 
     async def health(self) -> httpx.Response:
         async with httpx.AsyncClient(timeout=3, headers=self.headers) as client:
