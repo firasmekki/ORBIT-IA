@@ -1,4 +1,5 @@
 import { api } from './client'
+import { browserTimeZone } from '../lib/emailAccounts'
 import type {
   AdminStats,
   AlertPage,
@@ -275,6 +276,8 @@ export function sendChatMessage(
     image: image ?? null,
     folder_scope: folderScope && folderScope.length ? folderScope : null,
     scope_mode: scopeMode,
+    // "aujourd'hui" / "cette semaine" in a mailbox question = the user's own day
+    timezone: browserTimeZone() ?? null,
   })
 }
 
@@ -353,6 +356,40 @@ export function adminPolicyMatrix() {
   return api.get<PolicyMatrix>('/admin/policy')
 }
 
+export type EmailPermissionName = 'email.account.list' | 'email.search' | 'email.read' | 'email.summarize'
+export type AdminEmailAccount = {
+  id: string; provider: string; email_address: string; label?: string | null; owner_id: string; owner_name: string
+  owner_consent: boolean; organization_managed: boolean
+  organization_managed_unconfirmed_legacy?: boolean
+  organization_managed_confirmation_method?: string | null
+  organization_managed_confirmation_reason?: string | null
+  grants: Array<{ id: string; principal_type: 'role' | 'user'; principal: string; permissions: EmailPermissionName[] }>
+  pending_suspensions: Array<{ id: string; operation: string; grant_id: string | null; principal_type: string | null; principal: string | null; created_at: string | null }>
+}
+export function adminEmailAccounts() {
+  return api.get<{ accounts: AdminEmailAccount[]; permissions: EmailPermissionName[]; roles: string[] }>('/admin/email-accounts')
+}
+export function adminGrantEmailAccess(id: string, payload: { principal_type: 'role' | 'user'; principal: string; permissions: EmailPermissionName[] }) {
+  return api.post(`/admin/email-accounts/${id}/grants`, payload)
+}
+export function adminRevokeEmailAccess(accountId: string, grantId: string) {
+  return api.delete(`/admin/email-accounts/${accountId}/grants/${grantId}`)
+}
+export function adminRetryEmailSuspension(accountId: string, suspensionId: string) {
+  return api.post(`/admin/email-accounts/${accountId}/suspensions/${suspensionId}/retry`, {})
+}
+export function adminEmailAudit() {
+  return api.get<{ events: Array<{ id: string; created_at: string; username: string; action: string; resource_id: string }> }>('/admin/email-accounts/audit')
+}
+export function setOrganizationManagedEmailAccount(id: string, organization_managed: boolean, reason?: string, method?: 'verified_domain' | 'director_attestation', confirmationPhrase?: string) {
+  return api.put(`/admin/email-accounts/${id}/organization-managed`, organization_managed ? {
+    organization_managed, confirmation_phrase: confirmationPhrase, reason, method,
+  } : { organization_managed })
+}
+export function setEmailSharingConsent(id: string, owner_consent: boolean) {
+  return api.put<{ owner_consent: boolean }>(`/connectivity/email-accounts/${id}/sharing-consent`, { owner_consent })
+}
+
 export function adminStats() {
   return api.get<AdminStats>('/admin/stats')
 }
@@ -428,57 +465,80 @@ export type ConnectorCard = {
 }
 export type ConnectivitySnapshot = {
   connectors: ConnectorCard[]
-  email: {
-    enabled: boolean; provider: string; imap_host: string; imap_port: number; imap_ssl: boolean
-    smtp_host: string; smtp_port: number; smtp_ssl: boolean; username: string; mailbox: string
-    allowed_roles: string[]; tool_roles: Record<string, string[]>; send_roles: string[]
-    tools: Record<string, boolean>; credentials_configured: boolean
-    state: string; last_status: { state?: string; checked_at?: string; error?: string } | null
-  }
   history: { at: string | null; user: string | null; action: string; connector: string | null; status: string; correlation_id: string; error: string | null }[]
 }
-export type EmailHit = { uid: string; from: string; to: string; subject: string; date: string; thread_id: string }
 export function adminConnectivity() {
   return api.get<ConnectivitySnapshot>('/admin/connectivity')
 }
 export function connectivityOverview() {
   return api.get<ConnectivitySnapshot>('/connectivity/overview')
 }
-export function adminUpdateEmailConnector(values: Partial<ConnectivitySnapshot['email']>) {
-  return api.put<ConnectivitySnapshot>('/admin/connectivity/email', values)
+
+// Personal mailboxes (Gmail, Outlook; Yahoo prepared, disabled) - read-only,
+// each user sees and uses only their own connections (routers/email_accounts.py).
+export type EmailProviderId = 'gmail' | 'outlook' | 'yahoo' | 'imap'
+export type EmailProviderStatus = {
+  provider: EmailProviderId; label: string; configured: boolean; enabled: boolean; pending: boolean
+  issues: string[]; status: string; permission: string
+  capabilities: { deep_link: boolean; programmatic_revoke: boolean; threads: string }
+  /** Configuration help: exact callback URI and each required variable's validity - never a value. */
+  setup: { redirect_uri: string | null; settings: { name: string; ok: boolean }[]; authority: string | null }
 }
-export function adminSetEmailPassword(password: string) {
-  return api.put<ConnectivitySnapshot>('/admin/connectivity/email/secret', { password })
+export type EmailAccount = {
+  id: string; provider: EmailProviderId; provider_label: string; email_address: string
+  display_name: string | null; label: string | null; account_kind: string | null
+  status: string; status_label: string; error: { code: string; category: string; message: string } | null
+  permission: string; read_permission_granted: boolean; is_enabled: boolean; is_primary: boolean
+  token_state: 'valid' | 'expired_refreshable' | 'absent'; access_token_expires_at: string | null
+  last_checked_at: string | null; last_success_at: string | null; connected_at: string | null
+  capabilities: { deep_link: boolean; programmatic_revoke: boolean }
+  owner_id?: string; ownership?: 'personal' | 'shared'; owner_name?: string | null; owner_consent?: boolean
 }
-export function adminDeleteEmailPassword() {
-  return api.delete<ConnectivitySnapshot>('/admin/connectivity/email/secret')
+export type EmailListItem = {
+  ref: string; thread_ref: string | null; sender: { address: string; name: string | null } | null
+  subject: string | null; received_at: string | null; snippet: string | null; is_unread: boolean | null
+  has_attachments: boolean | null; web_link: string | null
 }
-export function adminTestEmailConnector() {
-  return api.post<{ state: string; checked_at?: string; error?: string }>('/admin/connectivity/email/test', {})
+export function emailAccounts() {
+  return api.get<{ accounts: EmailAccount[]; providers: EmailProviderStatus[] }>('/connectivity/email-accounts')
 }
-export function searchConnectorEmails(filters: { from?: string; to?: string; subject?: string; since?: string; before?: string; limit?: number }) {
-  return api.post<{ messages: EmailHit[]; count: number }>('/connectivity/email/search', filters)
+export function startEmailOAuth(provider: EmailProviderId, reconnect?: string) {
+  const qs = reconnect ? `?reconnect=${encodeURIComponent(reconnect)}` : ''
+  return api.post<{ url: string }>(`/connectivity/email-accounts/${provider}/oauth/start${qs}`, {})
 }
-export function readConnectorEmail(uid: string) {
-  return api.post<Record<string, unknown>>('/connectivity/email/read', { uid })
+export function updateEmailAccount(id: string, values: { is_enabled?: boolean; is_primary?: boolean; label?: string }) {
+  return api.patch<{ accounts: EmailAccount[] }>(`/connectivity/email-accounts/${encodeURIComponent(id)}`, values)
 }
-export function prepareConnectorEmail(draft: { to: string; subject: string; body: string }) {
-  return api.post<{ confirmation: string; expires_in_seconds: number; draft: typeof draft }>('/connectivity/email/prepare', draft)
+export function disconnectEmailAccount(id: string) {
+  return api.delete<{ revocation: 'revoked' | 'not_supported' | 'failed'; manual_revoke_url: string | null; accounts: EmailAccount[] }>(
+    `/connectivity/email-accounts/${encodeURIComponent(id)}`)
 }
-export function sendConnectorEmail(draft: { to: string; subject: string; body: string; confirmation: string }) {
-  return api.post<{ status: string; to: string; subject: string }>('/connectivity/email/send', draft)
+export function testEmailAccount(id: string) {
+  return api.post<{ account: EmailAccount }>(`/connectivity/email-accounts/${encodeURIComponent(id)}/test`, {})
+}
+export function refreshEmailAccountStatus(id: string) {
+  return api.post<{ account: EmailAccount }>(`/connectivity/email-accounts/${encodeURIComponent(id)}/refresh-status`, {})
+}
+export function searchEmailAccount(id: string, filters: { text?: string; from?: string; subject?: string; since?: string; before?: string; unread_only?: boolean; limit?: number; cursor?: string }) {
+  return api.post<{ items: EmailListItem[]; next_cursor: string | null; limit: number }>(
+    `/connectivity/email-accounts/${encodeURIComponent(id)}/messages/search`, filters)
+}
+export function readEmailMessage(id: string, ref: string) {
+  return api.post<{ message: EmailListItem & { body_text: string; body_truncated: boolean; attachments: { filename: string | null; mime_type: string | null; size_bytes: number | null }[] } }>(
+    `/connectivity/email-accounts/${encodeURIComponent(id)}/messages/read`, { ref })
+}
+export function addIMAPAccount(values: { email_address: string; label?: string; host: string; port: number; username: string; password: string }) {
+  return api.post<{ account: EmailAccount; accounts: EmailAccount[] }>('/connectivity/email-accounts/imap', values)
+}
+export function searchIMAPAccount(id: string, values: { text?: string; sender?: string; limit?: number }) {
+  return api.post<{ messages: { uid: string; subject: string; from: string; to: string; date: string }[] }>(
+    `/connectivity/email-accounts/${encodeURIComponent(id)}/imap/search`, values)
+}
+export function readIMAPMessage(id: string, uid: string) {
+  return api.post<{ message: { uid: string; subject: string; from: string; to: string; date: string; body: string } }>(
+    `/connectivity/email-accounts/${encodeURIComponent(id)}/imap/read`, { uid })
 }
 
-export type GmailAccount = { id: string; email: string; name: string; enabled: boolean; primary: boolean; send_enabled?: boolean; status: string; last_sync: string | null; error: string | null }
-export function gmailAccounts() { return api.get<{ accounts: GmailAccount[]; configured: boolean; configuration: { ready: boolean; issues: string[] } }>('/connectivity/gmail/accounts') }
-export function startGmailOAuth(enableSend = false, accountId?: string) { const qs = new URLSearchParams(); if (enableSend) qs.set('enable_send', 'true'); if (accountId) qs.set('account_id', accountId); return api.post<{ url: string }>(`/connectivity/gmail/oauth/start${qs.size ? `?${qs}` : ''}`, {}) }
-export function updateGmailAccount(id: string, values: { enabled?: boolean; primary?: boolean }) { return api.patch<{ accounts: GmailAccount[] }>(`/connectivity/gmail/accounts/${encodeURIComponent(id)}`, values) }
-export function disconnectGmailAccount(id: string) { return api.delete<{ accounts: GmailAccount[] }>(`/connectivity/gmail/accounts/${encodeURIComponent(id)}`) }
-export function testGmailAccount(id: string) { return api.post<{ state: string; email: string }>(`/connectivity/gmail/accounts/${encodeURIComponent(id)}/test`, {}) }
-export function searchGmail(id: string, filters: { from?: string; to?: string; subject?: string; since?: string; before?: string; limit?: number }) { return api.post<{ messages: EmailHit[]; count: number }>(`/connectivity/gmail/accounts/${encodeURIComponent(id)}/search`, filters) }
-export function readGmail(id: string, messageId: string) { return api.post<Record<string, unknown>>(`/connectivity/gmail/accounts/${encodeURIComponent(id)}/read`, { message_id: messageId }) }
-export function prepareGmailSend(draft: { account_id: string; to: string; subject: string; body: string }) { return api.post<{ confirmation: string; expires_in_seconds: number; from: string; draft: Omit<typeof draft, 'account_id'>; account_id: string }>('/connectivity/gmail/send/prepare', draft) }
-export function sendGmail(payload: { account_id: string; to: string; subject: string; body: string; confirmation: string }) { return api.post<{ status: string; to: string; subject: string }>('/connectivity/gmail/send', payload) }
 export type WhatsAppContact = { name: string; phone: string; category?: string | null }
 export function whatsappContacts() { return api.get<{ contacts: Record<string, WhatsAppContact> }>('/connectivity/whatsapp/contacts') }
 export function addWhatsAppContact(contact: WhatsAppContact) { return api.post<{ contacts: Record<string, WhatsAppContact> }>('/connectivity/whatsapp/contacts', contact) }

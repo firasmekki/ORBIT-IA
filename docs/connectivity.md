@@ -1,30 +1,26 @@
 # Connectivité ORBIT AI
 
-## Connecteurs réellement implémentés
+## Connecteurs
 
-- **Recherche Web** réutilise les routes et le service Brave existants. Les réglages, le fournisseur, le déclenchement, le cache, les quotas et les sources restent gérés par le panneau d'administration Recherche Web. La page Connectivité en affiche le statut et ouvre ce panneau.
-- **Email générique IMAP/SMTP** utilise IMAP et SMTP chiffrés avec TLS. Il permet la recherche par expéditeur, destinataire, sujet et période, la lecture d'un email et la préparation d'un brouillon. Les tools d'email ne sont proposés au modèle local que si le connecteur est activé, le tool sélectionné et le rôle autorisé pour ce tool.
+- **Comptes email personnels** : Gmail et Outlook se connectent avec OAuth et leurs API officielles, en lecture seule. Les autres fournisseurs compatibles peuvent être ajoutés par IMAP individuel dans la section Comptes email. Yahoo reste désactivé.
+- **Recherche Web** : conserve son panneau de réglages administrateur et ses quotas.
 
-Google Gmail et Microsoft 365 apparaissent comme intégrations à développer. Aucun jeton OAuth ni faux état connecté n'est créé. Calendriers, stockages, API personnalisées, automatisation et outils industriels restent également non configurés.
+La page Connectivité ne propose plus de boîte partagée IMAP/SMTP. Les anciennes routes de configuration, recherche, lecture et envoi ont été retirées; l'ancien module SMTP n'est plus chargé par l'application. Les clés de configuration et valeurs historiques éventuellement présentes dans `runtime_settings` ne sont pas effacées par cette modification.
 
-## Configurer un compte Email
+## IMAP individuel
 
-Dans **Direction → Connectivité → Configurer** :
+Le formulaire prend en charge TLS implicite sur le port 993 et STARTTLS obligatoire sur le port 143. La création teste la connexion avant d'enregistrer l'entrée dans `email_connections`. Les identifiants sont chiffrés avec `EMAIL_TOKEN_ENCRYPTION_KEY` (même mécanisme Fernet et même contexte utilisateur/connexion que les jetons OAuth).
 
-1. Renseigner le serveur/port IMAP et le serveur/port SMTP du fournisseur, l'adresse de connexion et le dossier (souvent INBOX).
-2. Garder TLS activé. Pour un serveur SMTP STARTTLS sur le port 587, décocher l'option SMTP SSL/TLS ; le client démarre alors TLS avant l'authentification.
-3. Enregistrer le mot de passe ou mot de passe d'application. La valeur est chiffrée avant stockage dans les paramètres runtime ; les réponses API ne la renvoient jamais.
-4. Choisir séparément les rôles autorisés pour rechercher, lire et préparer des brouillons, puis ceux qui peuvent envoyer après confirmation.
-5. Activer le connecteur et lancer **Tester la connexion**. Le test se connecte à IMAP et s'authentifie à SMTP, sans envoyer de message.
+Le transport n'implémente que login, EXAMINE, UID SEARCH, UID FETCH avec BODY.PEEK et logout. Le certificat est vérifié. Les réponses DNS sont contrôlées puis la socket est connectée à une adresse résolue et vérifiée. Les adresses privées, loopback, link-local et réservées sont bloquées par défaut. Un administrateur peut autoriser un nom d'hôte interne avec `IMAP_INTERNAL_ALLOWED_HOSTS`, liste de noms séparés par des virgules. Cette liste autorise les adresses résolues pour ces noms précis; elle ne désactive ni TLS ni la vérification du certificat.
 
-La connexion ne devient « Connectée » qu'après un test réel réussi. Gmail, Microsoft 365 et tout fournisseur qui interdit les mots de passe IMAP/SMTP doivent être configurés avec OAuth, encore à développer pour ces fournisseurs.
+La recherche et la lecture IMAP sont proposées dans l'interface des comptes personnels. L'automatisation des résumés de comptes IMAP et le partage administré par rôles ou utilisateurs ne sont pas encore disponibles. Les comptes IMAP restent privés à leur propriétaire.
 
-## Envoi explicite
+## Permissions et données historiques
 
-draft_email ne fait qu'émettre un brouillon et n'est jamais relié à une action d'envoi automatique. L'interface affiche le destinataire, l'objet et le contenu exact. Une confirmation séparée fournit un identifiant à usage unique valable dix minutes ; le backend vérifie que le brouillon n'a pas changé, recontrôle les autorisations et consomme la confirmation après envoi. Annulation, expiration ou changement de contenu empêche l'envoi.
+Gmail, Outlook et IMAP sont isolés par le propriétaire dans les routes de comptes. La gestion des droits RH/utilisateurs par compte n'est pas encore fournie. Aucune permission de partage n'est accordée implicitement.
 
-Les journaux enregistrent le rôle, l'action, l'état et une référence, jamais le mot de passe, le sujet, les adresses ou le contenu du message. Les traces de conversation omettent le message utilisateur pour un tour qui utilise les tools Email.
+Les paramètres historiques du connecteur partagé (y compris un secret chiffré) ne sont pas automatiquement supprimés. Après sauvegarde et revue par l'administrateur, les clés `connectivity_email`, `connectivity_secrets` et les clés `connectivity_email_pending_*` de `runtime_settings` peuvent être retirées explicitement si elles existent. Aucune migration destructive n'est exécutée ici.
 
-## Données
+## Vérification
 
-Les paramètres utilisent la table runtime_settings déjà présente. Les opérations sont ajoutées au journal d'audit existant. Aucune table documentaire, conversation ou volume Docker n'est supprimé ou réinitialisé par cette fonctionnalité.
+Les tests backend associés utilisent `orbitia_test` et des faux clients IMAP. Aucun test ne contacte une vraie boîte email.

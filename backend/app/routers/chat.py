@@ -4,12 +4,13 @@ import logging
 import time
 import uuid
 from typing import Annotated
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.agent.local_files import MAX_SEARCH_FILES, MAX_SEARCH_TOTAL_BYTES, is_safe_relative_path
+from app.agent.email_history import history_access_for_messages, mask_email_history, message_email_sources, source_account_ids
 from app.agent.chart_dialog import CHART_DIALOG_KIND
 from app.agent.llm_client import LLMServiceError, get_llm_status
 from app.agent.vision_client import (
@@ -183,11 +184,32 @@ def list_conversations(
 @router.get("/conversations/{conversation_id}", response_model=ConversationDetail)
 def get_conversation(
     conversation_id: uuid.UUID, db: Session = Depends(get_db), user: User = Depends(get_current_user)
-) -> Conversation:
+) -> ConversationDetail:
     conv = db.get(Conversation, conversation_id)
     if conv is None or conv.user_id != user.id or conv.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Conversation introuvable.")
-    return conv
+    # Current permissions, evaluated in bulk from committed state: a committed
+    # suspension already masks the rows, and a revocation's scrub commits
+    # atomically, so no account lease (connection) is taken here. Answers
+    # without identifiable provenance are always masked.
+    assistant = [row for row in conv.messages if row.role == "assistant"]
+    access = history_access_for_messages(db, user, assistant)
+    messages = []
+    for row in conv.messages:
+        if row.role == "assistant":
+            row_sources, _unknown = source_account_ids(row)
+            if row_sources and access[row.id]:
+                for account_id in sorted(row_sources):
+                    log_event(user_id=user.id, username=user.username, role=user.role, action="EMAIL_CHAT_HISTORY_VIEW",
+                              decision="ALLOW", resource_type="email_account", resource_id=account_id,
+                              reason="current_account_permissions")
+            if not access[row.id]:
+                from copy import copy
+                row = copy(row)
+                mask_email_history(row)
+        messages.append(MessageOut.model_validate(row, from_attributes=True))
+    return ConversationDetail(id=conv.id, title=conv.title, created_at=conv.created_at,
+                              workspace_id=conv.workspace_id, messages=messages)
 
 
 @router.delete("/history/{conversation_id}", response_model=DeleteHistoryResult)
@@ -441,14 +463,28 @@ async def chat(
         .limit(HISTORY_LIMIT)
         .all()
     )
-    history = [{"role": m.role, "content": m.content} for m in reversed(prior)]
+    history = []
+    access = history_access_for_messages(db, user, [m for m in prior if m.role == "assistant"])
+    for row in reversed(prior):
+        # Email answers can contain sensitive summaries. Never carry them in
+        # the general agent history, where a revoke racing this check could
+        # still expose a copied result to another model turn. Follow-ups use
+        # the separate, server-validated reference context and re-fetch under
+        # the account lease.
+        email_turn = row.role == "assistant" and row.answer_mode == "email"
+        if email_turn or (row.role == "assistant" and not access[row.id]):
+            from copy import copy
+            row = copy(row)
+            mask_email_history(row)
+        history.append({"role": row.role, "content": row.content})
     # Most recent assistant turn's structured result, if any - lets
     # run_agent_turn resolve "la première occurrence" / "ce document" /
     # "le deuxième" / "suite" without re-parsing rendered text (see
     # app/agent/orchestrator.py::_resolve_section_request). Kept out of
     # `history` on purpose - it's not meant to be seen by the LLM prompt.
     last_reference_context = next(
-        (m.reference_context for m in prior if m.role == "assistant" and m.reference_context), None
+        (m.reference_context for m in prior if m.role == "assistant" and m.reference_context
+         and access[m.id]), None
     )
     # A pending chart question is only answerable on the very next turn -
     # an older one must never be "continued" several messages later.
@@ -480,6 +516,7 @@ async def chat(
             workspace_name=_scoped_name(workspace, folder_scope, folder_depth),
             folder_scope=folder_scope,
             folder_depth=folder_depth,
+            timezone=payload.timezone,
         )
 
     if vision_trace is not None:  # the vision model really ran: shown first in "actions effectuées"
@@ -626,7 +663,12 @@ def _persist_assistant_turn(
     result.answer = redact_secrets(result.answer)
     result.sources = redact_payload(result.sources)
     result.search_results = redact_payload(result.search_results) if result.search_results else None
+    result.email_results = redact_payload(result.email_results) if result.email_results else None
     result.tool_trace = redact_payload(result.tool_trace)
+    email_expiry = (
+        datetime.now(UTC) + timedelta(days=get_settings().email_results_retention_days)
+        if result.email_results or result.answer_mode == "email" else None
+    )
     assistant_msg = Message(
         conversation_id=conv.id,
         role="assistant",
@@ -637,6 +679,9 @@ def _persist_assistant_turn(
         chart=result.chart,
         clarification=result.clarification,
         search_results=result.search_results,
+        email_results=result.email_results,
+        email_source_account_ids=message_email_sources(result.email_results),
+        email_results_expires_at=email_expiry,
         answer_mode=answer_mode(result),
     )
     db.add(assistant_msg)
@@ -720,6 +765,7 @@ def _persist_assistant_turn(
             chart=assistant_msg.chart,
             clarification=assistant_msg.clarification,
             search_results=assistant_msg.search_results,
+            email_results=assistant_msg.email_results,
             answer_mode=assistant_msg.answer_mode,
             created_at=assistant_msg.created_at,
         ),

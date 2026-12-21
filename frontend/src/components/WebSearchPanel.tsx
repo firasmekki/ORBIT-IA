@@ -23,7 +23,9 @@ const ERROR_KIND_LABEL: Record<string, string> = {
   bad_response: 'réponse illisible',
 }
 
-export function WebSearchPanel() {
+/** `embedded`: rendered inside a section that already has the "Recherche Web"
+ * title and status (Connectivity page) - no card, no second heading. */
+export function WebSearchPanel({ embedded = false }: { embedded?: boolean } = {}) {
   const [state, setState] = useState<WebSearchAdmin | null>(null)
   const [form, setForm] = useState<Partial<WebSearchAdmin>>({})
   const [keyInput, setKeyInput] = useState('')
@@ -82,10 +84,12 @@ export function WebSearchPanel() {
   }
 
   if (!state) {
+    const status = error ? <div className="error-banner">{error}</div> : <p className="muted">Chargement…</p>
+    if (embedded) return <div className="websearch-embedded">{status}</div>
     return (
       <section className="card engine-panel">
         <h2>Recherche Web</h2>
-        {error ? <div className="error-banner">{error}</div> : <p className="muted">Chargement…</p>}
+        {status}
       </section>
     )
   }
@@ -95,14 +99,20 @@ export function WebSearchPanel() {
   const note = state.providers.find((p) => p.id === provider)?.note
   const last = state.last_status
 
+  const Wrapper = embedded ? 'div' : 'section'
   return (
-    <section className="card engine-panel websearch-panel" aria-label="Recherche Web">
-      <div className="engine-panel-head">
-        <h2>Recherche Web</h2>
-        <span className={`engine-state ${state.enabled ? 'engine-state-ready' : 'engine-state-sleeping'}`}>
-          {state.enabled ? 'Activée' : 'Désactivée'}
-        </span>
-      </div>
+    <Wrapper
+      className={embedded ? 'websearch-panel websearch-embedded' : 'card engine-panel websearch-panel'}
+      aria-label={embedded ? undefined : 'Recherche Web'}
+    >
+      {!embedded && (
+        <div className="engine-panel-head">
+          <h2>Recherche Web</h2>
+          <span className={`engine-state ${state.enabled ? 'engine-state-ready' : 'engine-state-sleeping'}`}>
+            {state.enabled ? 'Activée' : 'Désactivée'}
+          </span>
+        </div>
+      )}
       <p className="muted">
         La réponse reste rédigée par le modèle local. Seule une requête courte, tirée de la question (jamais vos
         documents ni la conversation), est envoyée au fournisseur.
@@ -264,6 +274,6 @@ export function WebSearchPanel() {
           {last.test ? ' (test)' : ''}
         </p>
       )}
-    </section>
+    </Wrapper>
   )
 }

@@ -6,6 +6,8 @@ model and optional vision model share one tested interface.
 """
 
 import logging
+import ipaddress
+import socket
 import time
 from dataclasses import dataclass
 
@@ -14,6 +16,49 @@ import httpx
 from app.core import activity
 
 logger = logging.getLogger("orbitia.inference")
+
+
+def approved_docker_gateway(hostname: str = "host.docker.internal", port: int = 8096) -> str:
+    """Resolve only the explicit Compose host-gateway mapping, never DNS alone."""
+    configured = set()
+    try:
+        with open("/etc/hosts", encoding="utf-8") as hosts:
+            for line in hosts:
+                line = line.split("#", 1)[0].split()
+                if len(line) > 1 and hostname in line[1:]:
+                    configured.add(line[0])
+    except OSError as exc:
+        raise RuntimeError("Docker host gateway mapping is unavailable") from exc
+    if len(configured) != 1:
+        raise RuntimeError("Docker host gateway mapping is ambiguous or missing")
+    address = next(iter(configured))
+    parsed = ipaddress.ip_address(address)
+    if (parsed.version != 4 or not parsed.is_private or parsed.is_loopback or parsed.is_link_local
+            or parsed.is_unspecified or parsed.is_multicast or parsed.is_reserved):
+        raise RuntimeError("Docker host gateway address is not an approved private IPv4 gateway")
+    answers = {item[4][0] for item in socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)}
+    if answers != {address}:
+        raise RuntimeError("Docker host gateway resolution does not match its explicit mapping")
+    return address
+
+
+class PinnedGatewayTransport(httpx.AsyncBaseTransport):
+    """Rewrite the approved hostname to its validated IP before connecting."""
+    def __init__(self, hostname: str, port: int, address: str, inner: httpx.AsyncBaseTransport | None = None):
+        self.hostname, self.port, self.address = hostname, port, address
+        self.inner = inner or httpx.AsyncHTTPTransport(retries=0, trust_env=False, proxy=None)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if (request.url.scheme != "http" or request.url.host != self.hostname or request.url.port != self.port):
+            raise httpx.RequestError("email model destination changed", request=request)
+        body = await request.aread()
+        headers = dict(request.headers)
+        headers["host"] = f"{self.hostname}:{self.port}"
+        pinned = httpx.Request(request.method, request.url.copy_with(host=self.address), headers=headers, content=body)
+        return await self.inner.handle_async_request(pinned)
+
+    async def aclose(self) -> None:
+        await self.inner.aclose()
 
 
 @dataclass(frozen=True)
@@ -27,7 +72,7 @@ class OpenAICompatibleProvider:
     def headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
 
-    async def chat(self, payload: dict) -> httpx.Response:
+    async def chat(self, payload: dict, *, client: httpx.AsyncClient | None = None) -> httpx.Response:
         """Every inference goes through here: its start, end, duration and
         token counts are logged (never the prompt or the answer)."""
         request = {"model": self.model_name, "stream": False, **payload}
@@ -35,7 +80,11 @@ class OpenAICompatibleProvider:
         logger.info("inference start model=%s max_tokens=%s", self.model_name, request.get("max_tokens"))
         activity.inference_started(self.model_name)
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds, headers=self.headers) as client:
+            if client is None:
+                async with httpx.AsyncClient(timeout=self.timeout_seconds, headers=self.headers,
+                                             trust_env=False, follow_redirects=False) as own_client:
+                    response = await own_client.post(f"{self.base_url.rstrip('/')}/v1/chat/completions", json=request)
+            else:
                 response = await client.post(f"{self.base_url.rstrip('/')}/v1/chat/completions", json=request)
         except httpx.HTTPError as exc:
             logger.info(
@@ -61,10 +110,13 @@ class OpenAICompatibleProvider:
         async with httpx.AsyncClient(timeout=3, headers=self.headers) as client:
             return await client.get(f"{self.base_url.rstrip('/')}/health")
 
-    async def models(self) -> httpx.Response:
+    async def models(self, *, client: httpx.AsyncClient | None = None) -> httpx.Response:
         """Models the server really serves (does not wake a sleeping model)."""
-        async with httpx.AsyncClient(timeout=3, headers=self.headers) as client:
-            return await client.get(f"{self.base_url.rstrip('/')}/v1/models")
+        if client is None:
+            async with httpx.AsyncClient(timeout=3, headers=self.headers, trust_env=False,
+                                         follow_redirects=False) as own_client:
+                return await own_client.get(f"{self.base_url.rstrip('/')}/v1/models")
+        return await client.get(f"{self.base_url.rstrip('/')}/v1/models")
 
     async def props(self) -> httpx.Response:
         """Server properties, including `is_sleeping`. Like /health it does

@@ -59,6 +59,24 @@ async def test_stale_pending_question_is_never_continued(db, make_test_user, mon
     assert seen["last_reference_context"] is None
 
 
+async def test_email_results_are_not_replayed_into_general_model_history(db, make_test_user, monkeypatch):
+    user = make_test_user(username="email_history_mask", role="DIRECTOR")
+    conv = _conversation(db, user, [])
+    db.add(Message(conversation_id=conv.id, role="assistant", content="PRIVATE_EMAIL_SUMMARY_XYZ",
+                   answer_mode="email", email_source_account_ids=["account-ref"],
+                   email_results={"type": "email_results", "items": []}))
+    db.commit()
+    # Simulate a permission check that succeeded just before a concurrent revoke.
+    monkeypatch.setattr(chat_router, "history_access_for_messages",
+                        lambda _db, _user, messages: {m.id: True for m in messages})
+    seen = _capture(monkeypatch)
+
+    await chat_router.chat(ChatRequest(message="continue", conversation_id=conv.id), db=db, user=user)
+
+    assert "PRIVATE_EMAIL_SUMMARY_XYZ" not in str(seen["history"])
+    assert "plus accessibles" in str(seen["history"])
+
+
 async def test_clarification_is_persisted_and_returned(db, make_test_user, monkeypatch):
     user = make_test_user(username="ds_persist", role="DIRECTOR")
     clarification = {
