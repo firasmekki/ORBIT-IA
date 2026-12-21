@@ -49,5 +49,5 @@ test('the chat sends the selected depth to the server, which applies it', () => 
   const endpoints = source('../src/api/endpoints.ts')
   assert.match(endpoints, /scope_mode: scopeMode/)
   const page = source('../src/pages/ChatPage.tsx')
-  assert.match(page, /folderScope,\n\s+scopeMode,\n/)
+  assert.match(page, /folderScope,\r?\n\s+scopeMode,\r?\n/)
 })
