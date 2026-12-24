@@ -150,3 +150,14 @@ test('mobile: every tab visible, the detail brought into view, a way back to the
   assert.match(page, /reveal\(detailRef\)/)
   assert.match(detail, /Liste des missions/)
 })
+
+test('a step that only re-read excerpts is said so; older missions show no count', () => {
+  const plan = [{ title: 'A', skill_id: 'document_analysis', description: 'a' }, { title: 'B', skill_id: 'reporting', description: 'b' }]
+  const ev = (kind, detail = {}) => ({ kind, detail, created_at: at(0) })
+  const events = [ev('started'), ev('step_completed', { index: 1, mode: 'documents', refs: [1, 2], new_refs: 2, notes: '- x [1]' }),
+    ev('step_completed', { index: 2, mode: 'documents', refs: [1, 2], new_refs: 0, notes: '' }), ev('completed')]
+  assert.deepEqual(planStepStates({ plan, status: 'completed', events }).map((s) => s.newRefs), [2, 0])
+  const older = [ev('started'), ev('step_completed', { index: 1, mode: 'documents', refs: [1], notes: '' })]
+  assert.equal(planStepStates({ plan, status: 'running', events: older })[0].newRefs, null)
+  assert.match(detail, /s\.newRefs === 0 \? ' déjà lu'/)
+})

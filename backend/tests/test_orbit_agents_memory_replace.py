@@ -75,3 +75,20 @@ def test_another_users_memory_or_a_refused_one_cannot_be_replaced(db, make_test_
     # the edit route does not take "replaces"
     active = mem.create_memory(db, owner, category="preferences", content="Je préfère des réponses courtes")
     assert client.patch(f"/api/agents/me/memories/{active.id}", json={"replaces": [str(foreign.id)]}).status_code == 422
+
+
+def test_a_reworded_note_is_caught_by_its_subject_not_any_close_note(db, make_test_user, monkeypatch):
+    """0.29 apart: too far for meaning alone (0.25), caught only when the
+    subject before "est" is the same."""
+    import math
+    diagonal = lambda i, j: [x / math.sqrt(2) for x in (a + b for a, b in zip(hot_vector(i), hot_vector(j)))]  # noqa: E731
+    vectors = {"Mon manager est Paul Durand": hot_vector(5), "Mon manager direct est Claire Martin": diagonal(5, 6),
+               "Mon code projet préféré est ZEBRA-1": hot_vector(8), "Mon code de badge est KIWI-12": diagonal(8, 9)}
+    monkeypatch.setattr(mem, "embed", lambda text_: vectors.get(text_, hot_vector(40)))
+    owner = make_test_user(username="rep_subject", role="HR")
+    manager = mem.create_memory(db, owner, category="professional_context", content="Mon manager est Paul Durand")
+    mem.create_memory(db, owner, category="project_context", content="Mon code projet préféré est ZEBRA-1")
+    reworded = mem.propose_memory(db, owner, category="professional_context", content="Mon manager direct est Claire Martin")
+    other_subject = mem.propose_memory(db, owner, category="project_context", content="Mon code de badge est KIWI-12")
+    assert [s["id"] for s in mem.similar_active_memories(db, owner, reworded)] == [manager.id]
+    assert mem.similar_active_memories(db, owner, other_subject) == []

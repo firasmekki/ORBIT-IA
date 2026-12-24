@@ -289,7 +289,7 @@ def test_an_approved_mission_runs_with_the_grant_and_grounds_its_result(db, make
     assert [(name, args["top_k"]) for name, args in seen["tool_calls"]] == [("search_documents", 5)] * 2
     assert all(args["query"].startswith(f"Étape {i}.") and request in args["query"]
                for i, (_, args) in enumerate(seen["tool_calls"], 1))
-    assert len(seen["prompts"]) == 3  # notes of step 1, notes of step 2, final report
+    assert len(seen["prompts"]) == 2  # notes of step 1 (step 2 is a writing step), final report
     for prompt in seen["prompts"]:
         system = " ".join(m["content"] for m in prompt if m["role"] == "system")
         assert "DONNÉES NON FIABLES" in system and "Aucune action externe" in system

@@ -154,6 +154,23 @@ def create_memory(db: Session, user: User, *, category: str, content: str) -> Ag
 # with the local embedding model. A match is only a suggestion to the owner.
 SIMILAR_DISTANCE = 0.25
 SIMILAR_WORDS = 0.6  # Jaccard of words, when a note has no embedding
+# A reworded note ("Mon manager est Paul" / "Mon manager direct est Claire":
+# 0.35, as far apart as unrelated notes) is caught by its subject - the words
+# before "est", "sont", ":" - when the meaning is also reasonably close.
+SUBJECT_DISTANCE = 0.45
+SUBJECT_WORDS = 0.6
+_SUBJECT_END = re.compile(r"\s(?:est|sont|a lieu|ont lieu|vaut|valent|se trouve|se situe)\s|\s?[:=]\s")
+
+
+def _subject(content: str) -> set[str]:
+    folded = normalize(content)
+    end = _SUBJECT_END.search(folded)
+    return set(_WORD_RE.findall(folded[: end.start()])) if end else set()
+
+
+def _same_subject(a: str, b: str) -> bool:
+    sa, sb = _subject(a), _subject(b)
+    return bool(sa and sb) and len(sa & sb) / len(sa | sb) >= SUBJECT_WORDS
 
 
 def similar_active_memories(db: Session, user: User, memory: AgentMemory, limit: int = 3) -> list[dict]:
@@ -169,9 +186,11 @@ def similar_active_memories(db: Session, user: User, memory: AgentMemory, limit:
     )
     if current.embedding is not None:
         distance = AgentMemoryVersion.embedding.cosine_distance(current.embedding)
-        rows = db.execute(base.where(AgentMemoryVersion.embedding.is_not(None), distance <= SIMILAR_DISTANCE)
-                          .order_by(distance).limit(limit)).all()
-        return [{"id": r.id, "content": r.content} for r in rows]
+        rows = db.execute(base.add_columns(distance.label("distance"))
+                          .where(AgentMemoryVersion.embedding.is_not(None), distance <= SUBJECT_DISTANCE)
+                          .order_by(distance)).all()
+        return [{"id": r.id, "content": r.content} for r in rows
+                if r.distance <= SIMILAR_DISTANCE or _same_subject(current.content, r.content)][:limit]
     words = set(_WORD_RE.findall(normalize(current.content)))
     similar = []
     for r in db.execute(base).all():

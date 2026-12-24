@@ -121,7 +121,14 @@ export function missionProgress(mission: Pick<AgentMission, 'status' | 'events' 
   }))
 }
 
-export type StepState = { state: 'done' | 'current' | 'todo'; mode?: 'documents' | 'synthesis'; refs: number[]; notes: string }
+export type StepState = {
+  state: 'done' | 'current' | 'todo'
+  mode?: 'documents' | 'synthesis'
+  refs: number[]
+  /** Excerpts no earlier step had read (null on missions before this count existed). */
+  newRefs: number | null
+  notes: string
+}
 
 /** Each plan step's state from the step events of the LAST attempt (a
  * retried mission starts again from step 1). null for a mission run before
@@ -146,10 +153,11 @@ export function planStepStates(mission: Pick<AgentMission, 'plan' | 'events' | '
         state: 'done',
         mode: d.mode === 'synthesis' ? 'synthesis' : 'documents',
         refs: Array.isArray(d.refs) ? d.refs.filter((n): n is number => typeof n === 'number') : [],
+        newRefs: typeof d.new_refs === 'number' ? d.new_refs : null,
         notes: typeof d.notes === 'string' ? d.notes : '',
       }
     }
-    return { state: running && started.has(i + 1) ? 'current' : 'todo', refs: [], notes: '' }
+    return { state: running && started.has(i + 1) ? 'current' : 'todo', refs: [], newRefs: null, notes: '' }
   })
 }
 

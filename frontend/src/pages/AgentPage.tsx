@@ -782,7 +782,7 @@ function MissionDetail({ mission, disabled, onApprove, onCancel, onSavePlaybook,
                     {s.state === 'done'
                       ? s.mode === 'synthesis'
                         ? 'Intégrée à la synthèse'
-                        : `Terminée · ${s.refs.length} extrait${s.refs.length > 1 ? 's' : ''}`
+                        : `Terminée · ${s.refs.length} extrait${s.refs.length > 1 ? 's' : ''}${s.newRefs === 0 ? ' déjà lu' + (s.refs.length > 1 ? 's' : '') : ''}`
                       : s.state === 'current' ? 'En cours…' : 'À venir'}
                   </span>
                 )}
