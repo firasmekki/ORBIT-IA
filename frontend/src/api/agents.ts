@@ -72,7 +72,16 @@ export type AgentMission = {
   status: MissionStatus
   playbook_id: string | null
   result: string | null
-  sources: { title: string | null; document_id: string | null; page: number | null; relative_path: string | null }[]
+  sources: {
+    title: string | null
+    document_id: string | null
+    page: number | null
+    relative_path: string | null
+    /** The excerpt number the report cites ([ref]); absent on older missions. */
+    ref?: number | null
+    /** What the report did with it; absent on older missions (never shown as verified). */
+    status?: 'verified' | 'cited_unverified' | 'consulted' | null
+  }[]
   error: string | null
   attempts: number
   cancel_requested: boolean

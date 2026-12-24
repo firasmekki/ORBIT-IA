@@ -41,13 +41,13 @@ class CallerIdentity:
     private: bool = False
 
 
-# Whether the current tool call belongs to a private ORBIT Agents turn - set
+# Whether the current tool call keeps the user's text out of the audit - set
 # on EVERY identity extraction (never left over from another call) and read
 # by the audit writer, including in the worker thread (anyio copies context).
 _private_call: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_private_call", default=False)
 
 
-PRIVATE_OMITTED = "[omis : mode Agent personnel]"
+PRIVATE_OMITTED = "[omis : contenu privé]"
 
 
 def is_private_call() -> bool:

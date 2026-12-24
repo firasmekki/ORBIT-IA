@@ -562,7 +562,7 @@ async def run_agent_turn(
         workspace_id=workspace_id,
         folder_scope=folder_scope,
         folder_depth=folder_depth,
-        private=current_agent_context() is not None,
+        private=True,
     )
 
     messages = [{"role": "system", "content": SYSTEM_PROMPT}, *_agent_messages(), *history,
@@ -600,7 +600,7 @@ async def run_agent_turn(
                 max_level=grant.max_level,
                 workspace_id=workspace_id,
                 folder_scope=[folder],
-                private=current_agent_context() is not None,
+                private=True,
             )
         )
 
@@ -902,7 +902,11 @@ async def _ground_with_search(
             ],
         }
         excerpt_block = "\n\n".join(
-            f"- [{it['title']} | {it['department']} | {it['confidentiality']} | score {it.get('score')}] {it['excerpt']}"
+            # No retrieval score here: the model copied "score 0.666" into its
+            # answer, the grounding then removed that untraceable number with
+            # the whole line - a correct answer turned into "no data". The
+            # excerpts are already in relevance order.
+            f"- [{it['title']} | {it['department']} | {it['confidentiality']}] {it['excerpt']}"
             for it in items
         )
         messages.append(
@@ -913,7 +917,9 @@ async def _ground_with_search(
                     "pertinents pour sa question :\n\n"
                     f"{excerpt_block}\n\n"
                     "Réponds en te basant UNIQUEMENT sur ces extraits et cite les titres des documents que tu "
-                    "utilises réellement. Chaque nombre de ta réponse doit figurer tel quel dans un extrait, "
+                    "utilises réellement. Quand tu donnes une règle, donne-la en entier avec les conditions, "
+                    "justificatifs, délais et exceptions que l'extrait y attache. "
+                    "Chaque nombre de ta réponse doit figurer tel quel dans un extrait, "
                     "avec le même intitulé et la même année. Si une donnée demandée n'y figure pas, écris "
                     f"« {NO_DATA_ANSWER} » ou « Non disponible dans les sources » - n'invente jamais de valeur. "
                     "Tu peux aussi appeler get_document, search_documents ou search_database pour approfondir "

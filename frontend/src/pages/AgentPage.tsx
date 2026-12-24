@@ -56,12 +56,20 @@ import {
   UNAVAILABLE_REASONS,
   canApprove,
   canCancel,
+  durationSinceApproval,
+  executionDuration,
+  formatDuration,
+  groupSources,
   initials,
   isActiveMission,
   missionGroup,
   missionProgress,
+  missionTimeline,
   newIdempotencyKey,
+  presentReport,
+  requestExcerpt,
   type MissionGroup,
+  type MissionSource,
 } from '../lib/agent'
 import type { ConversationSummary, MessageOut } from '../types'
 
@@ -549,8 +557,19 @@ function MissionsPanel({ disabled, onChange }: { disabled: boolean; onChange: ()
     return () => clearInterval(timer)
   }, [moving, refresh])
 
+  // Small screens stack the form, the list and the detail: bring the detail
+  // into view when a mission is opened, and back to the list on request.
+  const listRef = useRef<HTMLDivElement>(null)
+  const detailRef = useRef<HTMLDivElement>(null)
+  const reveal = (ref: { current: HTMLElement | null }) => {
+    if (window.matchMedia?.('(max-width: 960px)').matches) {
+      requestAnimationFrame(() => ref.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+    }
+  }
+
   async function open(mission: AgentMission) {
     setSelected(mission)
+    reveal(detailRef)
     try {
       setSelected(await getMission(mission.id))
     } catch {
@@ -571,6 +590,7 @@ function MissionsPanel({ disabled, onChange }: { disabled: boolean; onChange: ()
       setPlaybookId('')
       await refresh()
       setSelected(mission)
+      reveal(detailRef)
       onChange()
       toast('Plan proposé : vérifiez-le puis approuvez-le pour lancer la mission.', 'success')
     } catch (err) {
@@ -617,7 +637,7 @@ function MissionsPanel({ disabled, onChange }: { disabled: boolean; onChange: ()
           </button>
           <p className="agent-note">Le plan est proposé par le modèle local puis vérifié selon vos droits. Rien n'est exécuté sans votre validation.</p>
         </form>
-        <div className="card agent-list" aria-label="Vos missions">
+        <div className="card agent-list" aria-label="Vos missions" ref={listRef}>
           <div className="mission-filters" role="group" aria-label="Filtrer les missions">
             {MISSION_GROUPS.map((g) => {
               const count = g.value === 'all' ? missions?.length ?? 0 : (missions ?? []).filter((m) => missionGroup(m.status) === g.value).length
@@ -635,19 +655,30 @@ function MissionsPanel({ disabled, onChange }: { disabled: boolean; onChange: ()
           ) : shown.length === 0 ? (
             <div className="empty-state">Aucune mission dans ce filtre.</div>
           ) : (
-            shown.map((m) => (
-              <button key={m.id} type="button" className={`agent-list-item${selected?.id === m.id ? ' is-selected' : ''}`} onClick={() => void open(m)}>
-                <span className="agent-list-title">{m.title}</span>
-                <span className={`agent-status tone-${MISSION_STATUS[m.status].tone}`}>{MISSION_STATUS[m.status].label}</span>
-              </button>
-            ))
+            shown.map((m) => {
+              const took = durationSinceApproval(m)
+              return (
+                <button key={m.id} type="button" className={`agent-list-item mission-list-item${selected?.id === m.id ? ' is-selected' : ''}`}
+                  aria-current={selected?.id === m.id ? 'true' : undefined} onClick={() => void open(m)}>
+                  <span className="mission-list-row">
+                    <span className="agent-list-title">{m.title}</span>
+                    <span className={`agent-status tone-${MISSION_STATUS[m.status].tone}`}>{MISSION_STATUS[m.status].label}</span>
+                  </span>
+                  <span className="mission-list-meta">
+                    <time dateTime={m.created_at}>{formatDate(m.created_at)}</time>
+                    {took !== null && <span title="De l'approbation à la fin, attente comprise">· {formatDuration(took)}</span>}
+                  </span>
+                  <span className="mission-list-excerpt">{requestExcerpt(m.request)}</span>
+                </button>
+              )
+            })
           )}
         </div>
       </div>
-      <div className="agent-split-main">
+      <div className="agent-split-main" ref={detailRef}>
         {error && <div className="error-banner" role="alert">{error}</div>}
         {selected ? (
-          <MissionDetail key={selected.id} mission={selected} disabled={disabled}
+          <MissionDetail key={selected.id} mission={selected} disabled={disabled} onBackToList={() => reveal(listRef)}
             onApprove={() => act(() => approveMission(selected.id), 'Plan approuvé : la mission est en file.')}
             onCancel={() => act(() => cancelMission(selected.id), selected.status === 'draft' ? 'Plan refusé.' : 'Annulation enregistrée.')}
             onSavePlaybook={async () => {
@@ -669,25 +700,48 @@ function MissionsPanel({ disabled, onChange }: { disabled: boolean; onChange: ()
   )
 }
 
-function MissionDetail({ mission, disabled, onApprove, onCancel, onSavePlaybook }: {
+function MissionDetail({ mission, disabled, onApprove, onCancel, onSavePlaybook, onBackToList }: {
   mission: AgentMission
   disabled: boolean
   onApprove: () => void
   onCancel: () => void
   /** Resolves to true once the playbook is saved. */
   onSavePlaybook: () => Promise<boolean>
+  /** Small screens: back to the list above the detail. */
+  onBackToList: () => void
 }) {
   // Per mission: the key on <MissionDetail> resets it when another is opened.
   const [saved, setSaved] = useState(false)
+  const [requestOpen, setRequestOpen] = useState(false)
   const status = MISSION_STATUS[mission.status]
+  const running = executionDuration(mission)
+  const sources = groupSources(mission)
+  const longRequest = mission.request.length > 220 || mission.request.split('\n').length > 3
   return (
-    <article className="card card-pad mission-detail">
+    <article className="card card-pad mission-detail" aria-labelledby="mission-detail-title">
+      <button type="button" className="btn btn-sm mission-back" onClick={onBackToList}>↑ Liste des missions</button>
       <div className="mission-head">
-        <h2 className="agent-h2">{mission.title}</h2>
+        <h2 className="agent-h2" id="mission-detail-title">{mission.title}</h2>
         <span className={`agent-status tone-${status.tone}`}>{mission.cancel_requested && mission.status === 'running' ? 'Annulation demandée' : status.label}</span>
       </div>
-      <p className="mission-request">{mission.request}</p>
-      <ol className="mission-progress" aria-label="Progression de la mission">
+      <dl className="mission-meta">
+        <div><dt>Créée</dt><dd>{formatDate(mission.created_at)}</dd></div>
+        {mission.approved_at && <div><dt>Approuvée</dt><dd>{formatDate(mission.approved_at)}</dd></div>}
+        {mission.finished_at && <div><dt>Terminée</dt><dd>{formatDate(mission.finished_at)}</dd></div>}
+        {running !== null && <div><dt>Exécution</dt><dd>{formatDuration(running)}</dd></div>}
+      </dl>
+
+      <div className={`mission-request${longRequest && !requestOpen ? ' is-collapsed' : ''}`} id={`mission-request-${mission.id}`}>
+        {mission.request}
+      </div>
+      {longRequest && (
+        <button type="button" className="btn-link mission-request-toggle" aria-expanded={requestOpen}
+          aria-controls={`mission-request-${mission.id}`} onClick={() => setRequestOpen(!requestOpen)}>
+          {requestOpen ? 'Réduire la demande' : 'Voir la demande complète'}
+        </button>
+      )}
+
+      <ol className="mission-progress" aria-label="Étapes enregistrées par le serveur">
         {missionProgress(mission).map((step) => (
           <li key={step.label} className={`progress-${step.state}`}>
             <span className="progress-dot" aria-hidden="true" />
@@ -695,7 +749,13 @@ function MissionDetail({ mission, disabled, onApprove, onCancel, onSavePlaybook 
           </li>
         ))}
       </ol>
-      <h3 className="agent-h3">Plan</h3>
+
+      <h3 className="agent-h3">Plan de traitement proposé</h3>
+      <p className="agent-note mission-plan-note">
+        L'approche proposée par l'agent et soumise à votre validation. Elle guide la rédaction : l'agent recherche
+        une fois dans vos documents autorisés puis rédige le résultat ; les étapes ne sont pas exécutées ni suivies
+        une à une.
+      </p>
       <ol className="mission-plan">
         {mission.plan.map((step, i) => (
           <li key={i}>
@@ -704,21 +764,18 @@ function MissionDetail({ mission, disabled, onApprove, onCancel, onSavePlaybook 
           </li>
         ))}
       </ol>
-      <div className="mission-actions">
-        {canApprove(mission) && (
-          <button type="button" className="btn btn-primary" onClick={onApprove} disabled={disabled}>Approuver et lancer</button>
-        )}
-        {canCancel(mission) && (
-          <button type="button" className="btn" onClick={onCancel}>
-            {mission.status === 'draft' ? 'Refuser le plan' : 'Annuler la mission'}
-          </button>
-        )}
-        {mission.status === 'completed' && (
-          <button type="button" className="btn" onClick={() => void onSavePlaybook().then(setSaved)} disabled={saved}>
-            {saved ? 'Processus enregistré' : 'Enregistrer comme processus'}
-          </button>
-        )}
-      </div>
+      {(canApprove(mission) || canCancel(mission)) && (
+        <div className="mission-actions">
+          {canApprove(mission) && (
+            <button type="button" className="btn btn-primary" onClick={onApprove} disabled={disabled}>Approuver et lancer</button>
+          )}
+          {canCancel(mission) && (
+            <button type="button" className="btn" onClick={onCancel}>
+              {mission.status === 'draft' ? 'Refuser le plan' : 'Annuler la mission'}
+            </button>
+          )}
+        </div>
+      )}
       {mission.status === 'failed' && (
         <div className="error-banner">{MISSION_ERRORS[mission.error ?? ''] ?? "La mission n'a pas pu aboutir."}</div>
       )}
@@ -727,30 +784,81 @@ function MissionDetail({ mission, disabled, onApprove, onCancel, onSavePlaybook 
           {mission.status === 'queued' ? 'Mission en attente : elle démarrera dès que le modèle sera libre.' : 'Mission en cours…'}
         </div>
       )}
+
       {mission.result && (
         <>
           <h3 className="agent-h3">Résultat</h3>
-          <div className="mission-result"><MarkdownMessage content={mission.result} /></div>
-          {mission.sources.length > 0 && (
-            <ul className="mission-sources">
-              {mission.sources.map((s, i) => (
-                <li key={i}>[{i + 1}] {s.relative_path || s.title}{s.page ? `, page ${s.page}` : ''}</li>
-              ))}
-            </ul>
-          )}
+          <div className="mission-result"><MarkdownMessage content={presentReport(mission.result)} /></div>
+          <MissionSources sources={sources} />
         </>
       )}
-      {mission.events && mission.events.length > 0 && (
-        <details className="mission-events">
-          <summary>Historique ({mission.events.length})</summary>
-          <ul>
-            {mission.events.map((e, i) => (
-              <li key={i}><span>{formatDate(e.created_at)}</span> {e.kind}</li>
+
+      {mission.status === 'completed' && (
+        <div className="mission-actions">
+          <button type="button" className="btn" onClick={() => void onSavePlaybook().then(setSaved)} disabled={saved}>
+            {saved ? 'Processus enregistré' : 'Enregistrer comme processus'}
+          </button>
+        </div>
+      )}
+
+      {mission.events && (
+        <section className="mission-timeline" aria-labelledby={`mission-timeline-${mission.id}`}>
+          <h3 className="agent-h3" id={`mission-timeline-${mission.id}`}>Chronologie</h3>
+          <ol>
+            {missionTimeline(mission).map((entry, i) => (
+              <li key={i}>
+                <time dateTime={entry.at}>{formatDate(entry.at)}</time>
+                <span>{entry.label}{entry.detail ? ` · ${entry.detail}` : ''}</span>
+              </li>
             ))}
-          </ul>
-        </details>
+          </ol>
+          {running !== null && <p className="agent-note">Durée d'exécution : {formatDuration(running)} (du démarrage au résultat).</p>}
+        </section>
       )}
     </article>
+  )
+}
+
+/** Verified sources apart from what was only consulted; a citation that
+ * could not be checked is said so, never shown as confirmed. */
+function MissionSources({ sources }: { sources: ReturnType<typeof groupSources> }) {
+  const label = (s: MissionSource) => `[${s.ref}] ${s.relative_path || s.title || 'Document'}${s.page ? `, page ${s.page}` : ''}`
+  if (!sources.checked) {
+    return sources.consulted.length > 0 ? (
+      <section className="mission-sources-block">
+        <h3 className="agent-h3">Documents consultés</h3>
+        <p className="agent-note">Mission antérieure à la vérification des sources : ces documents ont été récupérés, sans indiquer lesquels le résultat utilise.</p>
+        <ul className="mission-sources">{sources.consulted.map((s) => <li key={s.ref}>{label(s)}</li>)}</ul>
+      </section>
+    ) : null
+  }
+  return (
+    <>
+      <section className="mission-sources-block" aria-labelledby="mission-sources-verified">
+        <h3 className="agent-h3" id="mission-sources-verified">Sources utilisées et vérifiées</h3>
+        {sources.verified.length > 0 ? (
+          <ul className="mission-sources is-verified">{sources.verified.map((s) => <li key={s.ref}>{label(s)}</li>)}</ul>
+        ) : (
+          <p className="agent-note">Aucune source n'a pu être vérifiée pour ce résultat.</p>
+        )}
+      </section>
+      {(sources.unverified.length > 0 || sources.unknownRefs.length > 0) && (
+        <div className="hint-banner mission-sources-warning" role="note">
+          {sources.unverified.length > 0 && (
+            <p>Citées mais non vérifiées (le passage du résultat ne correspond pas au document) : {sources.unverified.map(label).join(', ')}.</p>
+          )}
+          {sources.unknownRefs.length > 0 && (
+            <p>Références sans document correspondant : {sources.unknownRefs.map((n) => `[${n}]`).join(', ')}.</p>
+          )}
+        </div>
+      )}
+      {sources.consulted.length > 0 && (
+        <details className="mission-sources-block mission-consulted">
+          <summary>Documents consultés, non cités ({sources.consulted.length})</summary>
+          <ul className="mission-sources">{sources.consulted.map((s) => <li key={s.ref}>{label(s)}</li>)}</ul>
+        </details>
+      )}
+    </>
   )
 }
 

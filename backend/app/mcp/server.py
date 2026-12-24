@@ -131,8 +131,8 @@ def _document_names(doc: Document) -> list[str]:
 
 
 # What the employee or the model TYPED (search text, a name or section looked
-# up, a chart title). In an ORBIT Agents turn or mission it stays out of the
-# audit rows, which the Director reads: the row keeps who, which tool, the
+# up, a chart title). It stays out of the audit rows of every private call (all
+# chat turns and missions - app/core/security.py::mint_internal_token), which the Director reads: the row keeps who, which tool, the
 # decision, the counts and the company documents touched.
 _PRIVATE_TEXT_FIELDS = ("query", "filters", "document_name", "section", "topic", "sheet_name", "validation_error")
 
@@ -141,7 +141,7 @@ def _private_extra(action: str, extra: dict | None) -> dict | None:
     if not is_private_call() or extra is None:
         return extra
     hidden = _PRIVATE_TEXT_FIELDS + (("title",) if action == "MCP_GENERATE_CHART" else ())
-    return {**{k: (PRIVATE_OMITTED if k in hidden else v) for k, v in extra.items()}, "agent_private": True}
+    return {**{k: (PRIVATE_OMITTED if k in hidden else v) for k, v in extra.items()}, "private_content": True}
 
 
 def _audit(db, *, user: User | None, role: str | None, action: str, decision: str, **kwargs) -> None:

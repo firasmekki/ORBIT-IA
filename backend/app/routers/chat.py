@@ -549,8 +549,7 @@ async def chat(
 
     if vision_trace is not None:  # the vision model really ran: shown first in "actions effectuées"
         result.tool_trace = [vision_trace, *result.tool_trace]
-    return _persist_assistant_turn(db, conv=conv, user=user, original_message=stored_user_message, result=result,
-                                   private=payload.agent)
+    return _persist_assistant_turn(db, conv=conv, user=user, original_message=stored_user_message, result=result)
 
 
 # Streamed turns still running after their client left: they finish and are
@@ -722,13 +721,16 @@ async def chat_resume(
     return _persist_assistant_turn(db, conv=conv, user=user, original_message=last_user_msg.content, result=result)
 
 
-AGENT_MESSAGE_OMITTED = "[omis : mode Agent personnel]"
+# The audit and the alerts never hold what an employee typed (a question, a
+# tool argument, a memory): the Director reads them. They keep who, when,
+# which tools, the decisions and the policy's own refusal reasons.
+MESSAGE_OMITTED = "[omis : contenu privé]"
 
 
 def _private_trace(tool_trace: list[dict]) -> list[dict]:
-    """An ORBIT Agents turn as the audit keeps it: which tool, the decision,
-    the technical code - never the arguments (the employee's words, a memory,
-    a name the model typed). A policy refusal keeps its reason, which is the
+    """A chat turn as the audit keeps it: which tool, the decision, the
+    technical code - never the arguments (the employee's words, a memory, a
+    name the model typed). A policy refusal keeps its reason, which is the
     policy engine's text, not the user's."""
     return [
         {"tool": t.get("tool"), "decision": t.get("decision"), "code": t.get("code"),
@@ -740,14 +742,11 @@ def _private_trace(tool_trace: list[dict]) -> list[dict]:
 
 def _persist_assistant_turn(
     db: Session, *, conv: Conversation, user: User, original_message: str, result: AgentTurnResult,
-    private: bool = False,
 ) -> ChatResponse:
     """Shared tail for chat()/chat_resume(): either the turn is still
     pending a client-side file read (nothing persisted yet - there is no
     answer to save), or it's complete and gets persisted/audited exactly
-    like every chat turn always has. `private`: an ORBIT Agents turn - the
-    Director-readable audit and alerts keep who, when, which tools and the
-    decisions, never the message, the arguments or a memory."""
+    like every chat turn always has (without the user's text: MESSAGE_OMITTED)."""
     if result.pending_client_action is not None:
         return ChatResponse(
             conversation_id=conv.id,
@@ -813,15 +812,10 @@ def _persist_assistant_turn(
         resource_id=str(conv.id),
         reason="one or more tool calls were denied" if policy_denials else "ok",
         extra={
-            "message_preview": (
-                AGENT_MESSAGE_OMITTED if private
-                else "[message d'email omis]" if any(t.get("tool") in {"search_emails", "read_email", "draft_email"}
-                                                     for t in result.tool_trace)
-                else redact_secrets(original_message[:200])
-            ),
-            "tool_trace": _private_trace(result.tool_trace) if private else result.tool_trace,
+            "message_preview": MESSAGE_OMITTED,
+            "tool_trace": _private_trace(result.tool_trace),
             "degraded": result.degraded,
-            **({"agent_private": True} if private else {}),
+            "private_content": True,
         },
     )
     if tool_errors:
@@ -837,7 +831,7 @@ def _persist_assistant_turn(
             resource_id=str(conv.id),
             reason="; ".join(f"{t['tool']} → {t.get('code')}" for t in tool_errors),
             extra={"errors": [{"tool": t["tool"], "code": t.get("code"),
-                               "reason": AGENT_MESSAGE_OMITTED if private else t.get("reason")} for t in tool_errors]},
+                               "reason": MESSAGE_OMITTED} for t in tool_errors]},
         )
 
     if unalerted_denials:
@@ -848,7 +842,7 @@ def _persist_assistant_turn(
             username=user.username,
             role=user.role,
             title=f"Tentative d'accès refusée dans l'assistant IA ({user.full_name})",
-            description=f"Question posée : « {AGENT_MESSAGE_OMITTED if private else original_message[:300]} »\nRefus : {reasons}",
+            description=f"Question posée : « {MESSAGE_OMITTED} »\nRefus : {reasons}",
             resource_type="conversation",
             resource_id=str(conv.id),
             # The same refusal on the same question in the same conversation

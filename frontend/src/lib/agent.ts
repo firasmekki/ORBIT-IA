@@ -93,27 +93,139 @@ export function missionGroup(status: MissionStatus): Exclude<MissionGroup, 'all'
 
 export type ProgressState = 'done' | 'current' | 'todo' | 'error'
 
-const PROGRESS_LABELS = ['Plan proposé', 'Plan approuvé', 'Exécution', 'Sources consultées', 'Résultat']
+// The backend runs a mission in ONE pass (one search in the authorised
+// documents, then one answer by the local model): these are its real phases,
+// each tied to the event the backend records - never the steps of the plan,
+// which are not executed or tracked one by one.
+const PHASES: { label: string; event: string }[] = [
+  { label: 'Plan proposé', event: 'planned' },
+  { label: 'Plan approuvé', event: 'approved' },
+  { label: 'Exécution démarrée', event: 'started' },
+  { label: 'Sources récupérées', event: 'sources_retrieved' },
+  { label: 'Résultat produit', event: 'completed' },
+]
 
-/** The mission's real progress, from its status and recorded events only:
- * plan proposed -> approved -> running -> sources read -> result. A failed
- * or cancelled mission marks the step where it stopped. */
+/** The phases reached, from the recorded events only (approved_at is the
+ * stored approval time). Nothing is inferred from the status: a phase
+ * without its event is not shown as done. A failed or cancelled mission
+ * marks the phase where it stopped. */
 export function missionProgress(mission: Pick<AgentMission, 'status' | 'events' | 'approved_at'>): { label: string; state: ProgressState }[] {
   const kinds = new Set((mission.events ?? []).map((e) => e.kind))
-  const s = mission.status
-  const reached = [
-    true,
-    Boolean(mission.approved_at) || kinds.has('approved'),
-    kinds.has('started') || s === 'running' || s === 'completed',
-    kinds.has('sources_retrieved') || s === 'completed',
-    s === 'completed',
-  ]
-  const ended = s === 'failed' || s === 'cancelled'
+  const reached = PHASES.map((p) => kinds.has(p.event) || (p.event === 'approved' && Boolean(mission.approved_at)))
+  const ended = mission.status === 'failed' || mission.status === 'cancelled'
+  const active = mission.status === 'draft' || mission.status === 'queued' || mission.status === 'running'
   const firstMissing = reached.indexOf(false)
-  return PROGRESS_LABELS.map((label, i) => ({
+  return PHASES.map(({ label }, i) => ({
     label,
-    state: reached[i] ? 'done' : i === firstMissing ? (ended ? 'error' : 'current') : 'todo',
+    state: reached[i] ? 'done' : i === firstMissing ? (ended ? 'error' : active ? 'current' : 'todo') : 'todo',
   }))
+}
+
+const EVENT_LABELS: Record<string, string> = {
+  planned: 'Plan proposé',
+  approved: 'Plan approuvé',
+  started: 'Exécution démarrée',
+  sources_retrieved: 'Documents récupérés',
+  retry_scheduled: 'Nouvelle tentative programmée',
+  lease_expired: 'Exécution interrompue, reprise',
+  cancel_requested: 'Annulation demandée',
+  cancelled: 'Mission annulée',
+  failed: 'Mission en échec',
+  completed: 'Résultat produit',
+}
+
+export type TimelineEntry = { label: string; at: string; detail?: string }
+
+/** The mission's history as recorded: its creation time, then each event the
+ * backend wrote, in order, with what it carries (counts, attempt). */
+export function missionTimeline(mission: Pick<AgentMission, 'created_at' | 'events'>): TimelineEntry[] {
+  const entries: TimelineEntry[] = [{ label: 'Mission créée', at: mission.created_at }]
+  for (const e of mission.events ?? []) {
+    const d = e.detail ?? {}
+    let detail: string | undefined
+    if (e.kind === 'sources_retrieved' && typeof d.count === 'number') detail = `${d.count} document${d.count > 1 ? 's' : ''}`
+    if (e.kind === 'started' && typeof d.attempt === 'number' && d.attempt > 1) detail = `tentative ${d.attempt}`
+    if (e.kind === 'completed' && Array.isArray(d.verified_refs)) {
+      const n = d.verified_refs.length
+      detail = `${n} source${n > 1 ? 's' : ''} vérifiée${n > 1 ? 's' : ''}`
+    }
+    if (e.kind === 'failed' && typeof d.reason === 'string') detail = MISSION_ERRORS[d.reason]
+    entries.push({ label: EVENT_LABELS[e.kind] ?? e.kind, at: e.created_at, detail })
+  }
+  return entries
+}
+
+/** Real execution time: from the last start to the end event that follows
+ * it. null when either is missing - never an estimate. */
+export function executionDuration(mission: Pick<AgentMission, 'events'>): number | null {
+  const events = mission.events ?? []
+  const start = events.map((e) => e.kind).lastIndexOf('started')
+  if (start < 0) return null
+  const end = events.slice(start + 1).find((e) => e.kind === 'completed' || e.kind === 'failed' || e.kind === 'cancelled')
+  if (!end) return null
+  const ms = Date.parse(end.created_at) - Date.parse(events[start].created_at)
+  return Number.isFinite(ms) && ms >= 0 ? ms : null
+}
+
+/** From the approval to the end (waiting in the queue included), from the
+ * stored timestamps; null when one is missing. */
+export function durationSinceApproval(mission: Pick<AgentMission, 'approved_at' | 'finished_at'>): number | null {
+  if (!mission.approved_at || !mission.finished_at) return null
+  const ms = Date.parse(mission.finished_at) - Date.parse(mission.approved_at)
+  return Number.isFinite(ms) && ms >= 0 ? ms : null
+}
+
+export function formatDuration(ms: number): string {
+  const seconds = Math.round(ms / 1000)
+  if (seconds < 60) return `${seconds} s`
+  const minutes = Math.floor(seconds / 60)
+  if (minutes < 60) return `${minutes} min ${String(seconds % 60).padStart(2, '0')} s`
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`
+}
+
+export type MissionSource = AgentMission['sources'][number] & { ref: number }
+
+/** The sources of a mission, never mixed up: verified (cited, and the citing
+ * passage backed by the document's text), cited but not verified, merely
+ * consulted (retrieved, not cited), and the references the report makes to
+ * numbers that were never handed out. A mission completed before this check
+ * existed has no status on its sources: all of them are "consulted". */
+export function groupSources(mission: Pick<AgentMission, 'sources' | 'events'>): {
+  verified: MissionSource[]
+  unverified: MissionSource[]
+  consulted: MissionSource[]
+  unknownRefs: number[]
+  checked: boolean
+} {
+  const withRef: MissionSource[] = mission.sources.map((s, i) => ({ ...s, ref: s.ref ?? i + 1 }))
+  const completed = (mission.events ?? []).find((e) => e.kind === 'completed')
+  const unknown = completed?.detail?.unknown_refs
+  return {
+    verified: withRef.filter((s) => s.status === 'verified'),
+    unverified: withRef.filter((s) => s.status === 'cited_unverified'),
+    consulted: withRef.filter((s) => s.status !== 'verified' && s.status !== 'cited_unverified'),
+    unknownRefs: Array.isArray(unknown) ? unknown.filter((n): n is number => typeof n === 'number') : [],
+    checked: mission.sources.some((s) => s.status != null),
+  }
+}
+
+/** The report as written by the model, minus the wording meant for the
+ * machine, not the reader ("Fin du rapport", "les extraits numérotés
+ * fournis"). Facts, figures and citations are left untouched. */
+export function presentReport(markdown: string): string {
+  return markdown
+    .split('\n')
+    .filter((line) => !/^[\s#>*_-]*fin du rapport[\s.*_:!]*$/i.test(line))
+    .join('\n')
+    .replace(/extraits numérotés fournis/gi, 'documents sources cités')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/** One line of a mission request, for the list. */
+export function requestExcerpt(request: string, max = 110): string {
+  const line = request.replace(/\s+/g, ' ').trim()
+  return line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }
 
 /** The backend stores at most 255 characters (AgentStatusIn.reason). */

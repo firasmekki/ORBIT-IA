@@ -93,16 +93,24 @@ test('mission filters cover every status, and progress only reflects recorded fa
   assert.equal(missionGroup('failed'), 'failed')
   assert.equal(missionGroup('cancelled'), 'failed')
 
+  // Each phase comes from the event the backend recorded (approved_at being the
+  // stored approval time) - nothing is inferred from the status any more.
+  const ev = (...kinds) => kinds.map((kind) => ({ kind, detail: {}, created_at: '' }))
   const states = (m) => missionProgress(m).map((s) => s.state)
-  assert.deepEqual(states({ status: 'draft', events: [], approved_at: null }), ['done', 'current', 'todo', 'todo', 'todo'])
-  assert.deepEqual(states({ status: 'queued', events: [], approved_at: '2026-12-01T10:00:00Z' }), ['done', 'done', 'current', 'todo', 'todo'])
+  assert.deepEqual(states({ status: 'draft', events: ev('planned'), approved_at: null }), ['done', 'current', 'todo', 'todo', 'todo'])
+  assert.deepEqual(states({ status: 'queued', events: ev('planned', 'approved'), approved_at: '2026-12-01T10:00:00Z' }), ['done', 'done', 'current', 'todo', 'todo'])
   assert.deepEqual(
-    states({ status: 'running', events: [{ kind: 'started', detail: {}, created_at: '' }], approved_at: '2026-12-01T10:00:00Z' }),
+    states({ status: 'running', events: ev('planned', 'approved', 'started'), approved_at: '2026-12-01T10:00:00Z' }),
     ['done', 'done', 'done', 'current', 'todo'],
   )
-  assert.deepEqual(states({ status: 'completed', events: null, approved_at: '2026-12-01T10:00:00Z' }), ['done', 'done', 'done', 'done', 'done'])
-  assert.deepEqual(states({ status: 'cancelled', events: [], approved_at: null }), ['done', 'error', 'todo', 'todo', 'todo'])
-  assert.deepEqual(states({ status: 'failed', events: [{ kind: 'started', detail: {}, created_at: '' }], approved_at: '2026-12-01T10:00:00Z' }), ['done', 'done', 'done', 'error', 'todo'])
+  assert.deepEqual(
+    states({ status: 'completed', events: ev('planned', 'approved', 'started', 'sources_retrieved', 'completed'), approved_at: '2026-12-01T10:00:00Z' }),
+    ['done', 'done', 'done', 'done', 'done'],
+  )
+  // a "completed" status without its recorded events no longer shows phases as done
+  assert.deepEqual(states({ status: 'completed', events: null, approved_at: '2026-12-01T10:00:00Z' }), ['todo', 'done', 'todo', 'todo', 'todo'])
+  assert.deepEqual(states({ status: 'cancelled', events: ev('planned', 'cancelled'), approved_at: null }), ['done', 'error', 'todo', 'todo', 'todo'])
+  assert.deepEqual(states({ status: 'failed', events: ev('planned', 'approved', 'started', 'failed'), approved_at: '2026-12-01T10:00:00Z' }), ['done', 'done', 'done', 'error', 'todo'])
 })
 
 test("the Director center has its sections and reads only governance data", () => {

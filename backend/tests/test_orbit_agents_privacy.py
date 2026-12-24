@@ -139,13 +139,13 @@ def test_turn_notes_are_the_owners_active_current_memories_only(db, make_test_us
         assert agent_chat.current_agent_notes() == ()
 
 
-async def test_agent_turns_and_missions_mint_a_private_mcp_identity(monkeypatch):
+async def test_every_chat_turn_and_mission_mints_a_private_mcp_identity(monkeypatch):
     tokens: list = []
     _install(monkeypatch, reply="Réponse.", tokens=tokens)
     with agent_chat.agent_context(agent_chat.AgentTurnContext("<<CONTEXTE AGENT>>\n<<FIN>>")):
         await orchestrator.run_agent_turn(user_id="u1", grant=_employee_grant(), message="Quel est le budget du projet ?", history=[])
     await orchestrator.run_agent_turn(user_id="u1", grant=_employee_grant(), message="Quel est le budget du projet ?", history=[])
-    assert [t.get("private") for t in tokens] == [True, False]
+    assert [t.get("private") for t in tokens] == [True, True]  # agent mode or not
     import inspect
     from app.orbit_agents import missions
     assert "private=True" in inspect.getsource(missions.execute_mission)
@@ -169,14 +169,16 @@ def test_the_mcp_audit_keeps_typed_text_out_of_private_calls(monkeypatch):
     mcp_server._audit(None, user=None, role="EMPLOYEE", action="MCP_GENERATE_CHART", decision="ALLOW", reason="ok",
                       extra={"chart_type": "bar", "title": MARKER, "row_count": 3})
     assert MARKER not in str(rows)
-    assert rows[0]["extra"]["result_count"] == 2 and rows[0]["extra"]["agent_private"] is True
+    assert rows[0]["extra"]["result_count"] == 2 and rows[0]["extra"]["private_content"] is True
     assert rows[1]["extra"]["chart_type"] == "bar"
 
-    identity = mcp_context.extract_identity(_fake_ctx(mint_internal_token(**common)))
+    # private is the default of every minted token; only an explicit False keeps the text
+    assert mcp_context.extract_identity(_fake_ctx(mint_internal_token(**common))).private
+    identity = mcp_context.extract_identity(_fake_ctx(mint_internal_token(**common, private=False)))
     assert not identity.private and not mcp_context.is_private_call()  # reset on every call
     mcp_server._audit(None, user=None, role="EMPLOYEE", action="MCP_SEARCH_DOCUMENTS", decision="ALLOW", reason="ok",
                       extra={"query": f"mon code {MARKER}", "result_count": 2})
-    assert rows[2]["extra"]["query"] == f"mon code {MARKER}"  # the assistant's audit is unchanged
+    assert rows[2]["extra"]["query"] == f"mon code {MARKER}"  # an explicitly non-private call
 
 
 async def test_an_agent_turn_leaves_no_message_argument_or_memory_in_audit_or_alerts(db, make_test_user, monkeypatch):
@@ -200,7 +202,7 @@ async def test_an_agent_turn_leaves_no_message_argument_or_memory_in_audit_or_al
     assert {r.action for r in rows} >= {"CHAT_MESSAGE", "CHAT_TOOL_ERROR"} and alerts, "operations stay audited"
     assert MARKER not in str([(r.reason, r.extra) for r in rows]) + str([(a.title, a.description) for a in alerts])
     message = next(r for r in rows if r.action == "CHAT_MESSAGE")
-    assert message.extra["agent_private"] is True and message.resource_id == str(reply.conversation_id)
+    assert message.extra["private_content"] is True and message.resource_id == str(reply.conversation_id)
     assert [(t["tool"], t["decision"]) for t in message.extra["tool_trace"]] == [
         ("search_documents", "ALLOW"), ("get_document_section", "ERROR"), ("get_document", "DENY")]
     assert all("arguments" not in t for t in message.extra["tool_trace"])
@@ -210,7 +212,8 @@ async def test_an_agent_turn_leaves_no_message_argument_or_memory_in_audit_or_al
     assert stored.user_id == user.id and MARKER in stored.messages[0].content
 
 
-async def test_the_assistant_audit_is_unchanged_outside_agent_mode(db, make_test_user, monkeypatch):
+async def test_the_assistant_audit_hides_the_question_too(db, make_test_user, monkeypatch):
+    """Policy chosen on 2026-12-24: the question is masked everywhere, not only in agent mode."""
     user = make_test_user(username="fx_plain", role="EMPLOYEE")
 
     async def fake_turn(**kwargs):
@@ -218,10 +221,14 @@ async def test_the_assistant_audit_is_unchanged_outside_agent_mode(db, make_test
             {"tool": "search_documents", "arguments": {"query": MARKER}, "decision": "ALLOW", "reason": "ok"}])
 
     monkeypatch.setattr(chat_router, "run_agent_turn", fake_turn)
-    await chat_router.chat(ChatRequest(message=f"Question {MARKER}"), db=db, user=user)
+    reply = await chat_router.chat(ChatRequest(message=f"Question {MARKER}"), db=db, user=user)
     message = db.query(AuditLog).filter(AuditLog.username == user.username, AuditLog.action == "CHAT_MESSAGE").one()
-    assert MARKER in message.extra["message_preview"] and message.extra["tool_trace"][0]["arguments"]
-    assert "agent_private" not in message.extra
+    assert MARKER not in str(message.extra) and message.extra["private_content"] is True
+    assert message.extra["message_preview"] == chat_router.MESSAGE_OMITTED
+    assert message.extra["tool_trace"] == [{"tool": "search_documents", "decision": "ALLOW", "code": None}]
+    # the employee still reads the question in their own conversation
+    stored = db.query(Conversation).filter_by(id=reply.conversation_id).one()
+    assert MARKER in stored.messages[0].content
 
 
 # --- Fix 4: Mon Agent resumes its own conversations --------------------------------------------------------

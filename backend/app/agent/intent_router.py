@@ -159,13 +159,18 @@ PIPELINE_REASONS = {
 # --- 1b. the company's material ---------------------------------------------------------------------------
 
 _COMPANY_RE = re.compile(
-    r"\b(ma|mon|mes|notre|nos|cette|ce|cet|ces|le|la|les|du|des|au|aux)\s+"
+    # "l" is the elided article: "l'équipe", "l'entreprise" (_norm turns the apostrophe into a space)
+    r"\b(ma|mon|mes|notre|nos|cette|ce|cet|ces|le|la|les|l|du|des|au|aux)\s+"
     r"(consultation|consultations|document|documents|fichier|fichiers|dossier|dossiers|projet|projets|offre|offres"
     r"|cahier des charges|cctp|cctps|dao|rapport|rapports|contrat|contrats|marche|fournisseur|fournisseurs|client|clients"
     r"|devis|facture|factures|pli|plis|chantier|lot|lots|soumission|bordereau|pv|proces verbal|compte rendu|reunion"
     r"|budget|budgets|masse salariale|salaire|salaires|conges|politique|procedure|procedures|equipe|employes|entreprise"
     r"|societe|espace de travail|workspace|base de donnees)\b"
     r"|\b(budget|masse salariale|salaire|conges|resultat net|chiffre d affaires|bilan|grille salariale)\b"
+    # The company's own HR and internal rules: answered from its documents, not
+    # from general law ("dans quel délai déclarer un arrêt maladie ?").
+    r"|\b(arrets? maladie|rtt|turnover|recrutement|onboarding|nouvel arrivant|nouveaux arrivants|parrainage"
+    r"|teletravail|equipe commerciale|climat social|taux de satisfaction|serveurs? de production)\b"
     r"|\b(my|our|this|the)\s+(documents?|files?|folder|contract|report|project|tender|offer|invoice|budget|company|workspace)\b"
     r"|\b(in|from)\s+my\s+(documents?|files?)\b"
     r"|(ملف|ملفات|وثيقة|وثائق|مستند|مستندات|العقد|عقدي|تقرير|الميزانية|مشروع|المشروع|شركتنا)"
@@ -263,6 +268,8 @@ fichiers - la réponse est dans ses documents.
 - WEB_REQUIRED : information publique récente, évolutive ou officielle (actualité, réglementation en vigueur, prix \
 actuels) qui ne dépend pas des documents de l'entreprise.
 - HYBRID : compare ou complète des éléments de l'entreprise avec des informations publiques récentes.
+Les règles internes de l'entreprise (congés, absences, arrêts maladie, recrutement, intégration, télétravail, \
+procédures, accès) sont LOCAL_DOCUMENTS : l'entreprise a ses propres règles, même quand la loi en fixe aussi.
 En cas de doute entre GENERAL_KNOWLEDGE et LOCAL_DOCUMENTS, choisis LOCAL_DOCUMENTS.
 search_query : seulement si une recherche Web est utile, 3 à 10 mots, sans nom de personne ni donnée interne.
 Réponds uniquement avec l'objet JSON demandé."""

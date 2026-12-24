@@ -68,7 +68,7 @@ def mint_internal_token(
     workspace_id: str | None = None,
     folder_scope: list[str] | None = None,
     folder_depth: str = "recursive",
-    private: bool = False,
+    private: bool = True,
 ) -> str:
     """Signed, short-lived, server-minted identity for MCP tool calls.
 
@@ -77,9 +77,10 @@ def mint_internal_token(
     signature, not the values, but the values themselves are computed by
     the policy engine, never passed through from user/LLM input.
 
-    private: an ORBIT Agents turn or mission - the MCP server then keeps the
-    free text the employee or the model typed (queries, names, sections) out
-    of its audit rows, which the Director can read (app/mcp/server.py::_audit).
+    private (the default): the MCP server keeps the free text the employee
+    or the model typed (queries, names, sections) out of its audit rows and
+    alerts, which the Director reads (app/mcp/server.py::_audit). Only an
+    explicit private=False keeps it.
 
     workspace_id is the workspace the backend already verified this user
     may use for this turn (app/policy/workspace.py) - signed, so neither

@@ -183,6 +183,11 @@ class MissionSourceOut(BaseModel):
     document_id: str | None = None
     page: int | None = None
     relative_path: str | None = None
+    # The excerpt's number in the report ([ref]) and what the report did with
+    # it (app/orbit_agents/mission_sources.py). None on missions completed
+    # before this check existed: never shown as verified.
+    ref: int | None = None
+    status: Literal["verified", "cited_unverified", "consulted"] | None = None
 
 
 class MissionOut(BaseModel):

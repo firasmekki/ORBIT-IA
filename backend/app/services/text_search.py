@@ -147,7 +147,7 @@ def search_document_text(
         decision="ALLOW",
         reason="ok",
         extra={
-            # an ORBIT Agents turn: the searched term is private (see app/mcp/server.py::_audit)
+            # the searched term is the user's private text (see app/mcp/server.py::_audit)
             "query": PRIVATE_OMITTED if is_private_call() else query,
             "case_sensitive": case_sensitive,
             "whole_word": whole_word,
