@@ -198,7 +198,8 @@ test('page overview has a recoverable refresh state and history labels incidents
 test('connectivity page uses the central workspace width with a responsive gutter', () => {
   assert.match(css, /\.connectivity-page \{[\s\S]*?width: min\(calc\(100% - 48px\), 1600px\);[\s\S]*?max-width: 1600px;/)
   assert.match(css, /@media \(max-width: 700px\) \{\s*\.connectivity-page \{ width: calc\(100% - 32px\);/)
-  assert.match(css, /\.page \{[\s\S]*?max-width: 1100px;/, 'the global width cap exists but is overridden by the page scope')
+  assert.match(css, /--page-max: \d+px;/)
+  assert.match(css, /\.page \{[\s\S]*?max-width: var\(--page-max\);/, 'the global width cap exists but is overridden by the page scope')
 })
 
 test('mail search explains a successful search with no matching messages', () => {

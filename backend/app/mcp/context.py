@@ -8,6 +8,7 @@ functions receive a `ctx: Context` parameter that FastMCP injects itself
 argument in any tool's signature the model could use to claim an identity.
 """
 
+import contextvars
 from dataclasses import dataclass
 
 import jwt
@@ -37,6 +38,20 @@ class CallerIdentity:
     folder_scope: tuple[str, ...] = ()
     # "recursive" (default) or "direct" - see policy.rules.Grant.folder_depth.
     folder_depth: str = "recursive"
+    private: bool = False
+
+
+# Whether the current tool call belongs to a private ORBIT Agents turn - set
+# on EVERY identity extraction (never left over from another call) and read
+# by the audit writer, including in the worker thread (anyio copies context).
+_private_call: contextvars.ContextVar[bool] = contextvars.ContextVar("mcp_private_call", default=False)
+
+
+PRIVATE_OMITTED = "[omis : mode Agent personnel]"
+
+
+def is_private_call() -> bool:
+    return _private_call.get()
 
 
 def extract_identity(ctx: Context) -> CallerIdentity:
@@ -56,10 +71,13 @@ def extract_identity(ctx: Context) -> CallerIdentity:
         raise IdentityError(f"invalid internal auth token: {exc}") from exc
 
     scope = payload.get("folder_scope") or []
+    private = payload.get("private") is True
+    _private_call.set(private)
     return CallerIdentity(
         user_id=payload["sub"],
         role=payload["role"],
         workspace_id=payload.get("workspace_id"),
         folder_scope=tuple(str(folder) for folder in scope if isinstance(folder, str) and folder),
         folder_depth="direct" if payload.get("folder_depth") == "direct" else "recursive",
+        private=private,
     )

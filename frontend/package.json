@@ -7,11 +7,12 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --experimental-strip-types --test tests/workspaceSyncPolicy.test.mjs tests/workspaceScanner.test.mjs tests/browserImport.test.mjs tests/reportRendering.test.mjs tests/chartContract.test.mjs tests/folderTree.test.mjs tests/webSearch.test.mjs tests/answerMode.test.mjs tests/whatsappPhone.test.mjs tests/emailAccounts.test.mjs tests/connectivityPage.test.mjs tests/chatStream.test.mjs",
+    "test": "node --experimental-strip-types --test tests/workspaceSyncPolicy.test.mjs tests/workspaceScanner.test.mjs tests/browserImport.test.mjs tests/reportRendering.test.mjs tests/chartContract.test.mjs tests/folderTree.test.mjs tests/webSearch.test.mjs tests/answerMode.test.mjs tests/whatsappPhone.test.mjs tests/emailAccounts.test.mjs tests/connectivityPage.test.mjs tests/chatStream.test.mjs tests/uiRedesign.test.mjs tests/orbitAgents.test.mjs tests/navigation.test.mjs tests/agentAdminDialog.test.mjs tests/agentConversation.test.mjs",
     "test:sync-policy": "node --experimental-strip-types --test tests/workspaceSyncPolicy.test.mjs tests/workspaceScanner.test.mjs tests/browserImport.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
+    "lucide-react": "^1.94.0",
     "pdfmake": "^0.2.23",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",

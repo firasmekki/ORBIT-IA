@@ -1,4 +1,13 @@
 from app.models.access_rule import DocumentAccessRule, RestrictedFolder
+from app.models.agent import (
+    AgentMemory,
+    AgentMemoryVersion,
+    AgentMission,
+    AgentMissionEvent,
+    AgentPlaybook,
+    AgentProfile,
+    AgentSkillPolicy,
+)
 from app.models.alert import Alert
 from app.models.audit import AuditLog
 from app.models.chat import Conversation, Message
@@ -12,6 +21,8 @@ from app.models.user import User
 from app.models.workspace import Workspace, WorkspaceMember
 
 __all__ = [
+    "AgentProfile",
+    "AgentSkillPolicy",
     "Alert",
     "AuditLog",
     "Conversation",

@@ -40,6 +40,23 @@ const TYPE_BADGE_CLASS: Record<AlertType, string> = {
 
 const HISTORY_ALERT_TYPES = new Set<AlertType>(['HISTORY_CONVERSATION_DELETED', 'HISTORY_ALL_DELETED'])
 
+// Same reading as the tones above: a refused access is a security event
+// (high), a deleted history a traceability one (medium).
+const SEVERITY: Record<AlertType, 'high' | 'medium'> = {
+  CHAT_ACCESS_DENIED: 'high',
+  DOCUMENT_ACCESS_DENIED: 'high',
+  HISTORY_CONVERSATION_DELETED: 'medium',
+  HISTORY_ALL_DELETED: 'medium',
+}
+const SEVERITY_LABEL = { high: 'Élevée', medium: 'Moyenne' }
+
+type Category = '' | 'access' | 'history'
+const CATEGORIES: { value: Category; label: string }[] = [
+  { value: '', label: 'Toutes' },
+  { value: 'access', label: 'Accès refusés' },
+  { value: 'history', label: 'Suppressions' },
+]
+
 const PAGE_SIZE = 30
 
 export function AlertsPage() {
@@ -50,6 +67,10 @@ export function AlertsPage() {
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [loading, setLoading] = useState(true)
   const [offset, setOffset] = useState(0)
+  const [category, setCategory] = useState<Category>('')
+  const shown = items.filter(
+    (a) => !category || (category === 'history') === HISTORY_ALERT_TYPES.has(a.alert_type),
+  )
 
   useEffect(() => {
     load(0, unreadOnly)
@@ -92,8 +113,8 @@ export function AlertsPage() {
         <div>
           <h1>Alertes</h1>
           <p>
-            Vous êtes notifié chaque fois qu'un employé tente d'accéder à une information ou un document hors de
-            son périmètre — via l'assistant IA ou directement. Réservé au rôle Directeur.
+            Chaque tentative d'accès hors périmètre — via l'assistant IA ou directement — et chaque suppression
+            d'historique.
           </p>
         </div>
         {unreadCount > 0 && (
@@ -103,40 +124,63 @@ export function AlertsPage() {
         )}
       </div>
 
-      <div className="filter-bar">
-        <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
-          <input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} />
-          Non lues uniquement
-        </label>
-        <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>
+      <div className="alert-filters">
+        <div className="segmented" role="group" aria-label="Catégorie">
+          {CATEGORIES.map((c) => (
+            <button key={c.label} type="button" aria-pressed={category === c.value} onClick={() => setCategory(c.value)}>
+              {c.label}
+            </button>
+          ))}
+        </div>
+        <div className="segmented" role="group" aria-label="État">
+          <button type="button" aria-pressed={!unreadOnly} onClick={() => setUnreadOnly(false)}>
+            Toutes
+          </button>
+          <button type="button" aria-pressed={unreadOnly} onClick={() => setUnreadOnly(true)}>
+            Non lues
+          </button>
+        </div>
+        <span className="muted-sm">
           {total} alerte{total > 1 ? 's' : ''} · {unreadCount} non lue{unreadCount > 1 ? 's' : ''}
         </span>
       </div>
 
       <div className="alert-list">
-        {items.map((alert) => {
+        {shown.map((alert) => {
           const Icon = TYPE_ICONS[alert.alert_type] ?? IconDocument
           const tone = TYPE_ICON_TONE[alert.alert_type] ?? 'doc'
           const badgeClass = TYPE_BADGE_CLASS[alert.alert_type] ?? 'badge-deny'
+          const severity = SEVERITY[alert.alert_type] ?? 'high'
           return (
-            <div key={alert.id} className={`alert-item${alert.is_read ? '' : ' unread'}`} onClick={() => markRead(alert)}>
+            <div
+              key={alert.id}
+              role="button"
+              tabIndex={0}
+              aria-label={`${alert.title}${alert.is_read ? '' : ' (non lue)'}`}
+              className={`alert-item severity-${severity}${alert.is_read ? '' : ' unread'}`}
+              onClick={() => markRead(alert)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') markRead(alert)
+              }}
+            >
               <div className={`alert-item-icon${tone ? ` ${tone}` : ''}`}>
                 <Icon size={16} />
               </div>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div className="alert-item-top">
+                  <span className={`severity severity-${severity}`}>{SEVERITY_LABEL[severity]}</span>
                   <span className={`badge ${badgeClass}`}>{TYPE_LABELS[alert.alert_type] ?? alert.alert_type}</span>
                   {alert.role && <RoleBadge role={alert.role} />}
-                  {!alert.is_read && <span className="unread-dot" />}
+                  {!alert.is_read && <span className="unread-dot" aria-hidden="true" />}
+                  <span className="alert-item-time">{new Date(alert.created_at).toLocaleString('fr-FR')}</span>
                 </div>
                 <div className="alert-item-title">{alert.title}</div>
                 <div className="alert-item-desc">{alert.description}</div>
-                <div className="alert-item-time">{new Date(alert.created_at).toLocaleString('fr-FR')}</div>
                 {HISTORY_ALERT_TYPES.has(alert.alert_type) && alert.audit_log_id && (
                   <button
                     type="button"
-                    className="btn"
-                    style={{ marginTop: 8, padding: '4px 10px', fontSize: 11.5 }}
+                    className="btn btn-sm"
+                    style={{ marginTop: 8 }}
                     onClick={(e) => {
                       e.stopPropagation()
                       navigate('/audit')
@@ -149,7 +193,7 @@ export function AlertsPage() {
             </div>
           )
         })}
-        {!loading && items.length === 0 && <div className="empty-state">Aucune alerte pour le moment.</div>}
+        {!loading && shown.length === 0 && <div className="empty-state card">Aucune alerte pour ce filtre.</div>}
         {loading && (
           <div className="centered-spinner">
             <div className="spinner" />

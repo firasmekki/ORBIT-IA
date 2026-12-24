@@ -122,6 +122,10 @@ class ChatRequest(BaseModel):
     # "cette semaine" in a mailbox question mean the user's own day.
     # Validated server-side; an unknown value falls back to the default.
     timezone: str | None = Field(default=None, max_length=64)
+    # Talk to the employee's own ORBIT agent (app/orbit_agents/chat.py): the same
+    # turn, with the owner's context, memory proposals and mission plans.
+    # Grants nothing: every tool call is still checked against the Grant.
+    agent: bool = False
     # No "where to search" field: documents / web / both is decided by the
     # server for each question (app/websearch/intent.py). A field sent by an
     # older client is ignored (pydantic's default), it cannot force the web.
@@ -205,6 +209,7 @@ class ConversationSummary(BaseModel):
     title: str
     created_at: datetime
     workspace_id: uuid.UUID | None = None
+    agent: bool = False
 
 
 class ConversationDetail(ConversationSummary):

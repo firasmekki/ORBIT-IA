@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, func, text
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -18,6 +18,10 @@ class Conversation(Base):
     # conversation can never drift into another workspace. NULL (older
     # conversations) means the default workspace.
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True, index=True)
+    # Started from "Mon Agent" (POST /api/chat with agent=true): lets the agent
+    # page resume its own conversations. A label only - the same engine and
+    # the same owner-only routes serve every conversation.
+    agent: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     # Soft delete only - see routers/chat.py's delete_history. The row (and
     # its messages) are kept for traceability, never hard-deleted; every

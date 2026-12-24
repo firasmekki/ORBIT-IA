@@ -58,6 +58,11 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model_name: str = "Qwen3-30B-A3B-Instruct-2507"
     llm_display_name: str = "Qwen3-30B-A3B-Instruct-2507 (Q4_K_M)"
+    # ORBIT Agents model policy (app/orbit_agents/model_router.py): the local model
+    # only. A cloud model stays off unless BOTH are set on the server - and this
+    # version has no cloud client, so even then a cloud request is refused.
+    agent_cloud_model_enabled: bool = False
+    agent_cloud_allowed_classifications: str = ""
     llm_context_size: int = 4096  # must match the llm container's --ctx-size
     llm_temperature: float = 0.2  # low: factual, grounded answers
     llm_top_p: float = 0.9

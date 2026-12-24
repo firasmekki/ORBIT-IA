@@ -91,6 +91,7 @@ from app.agent.llm_client import LLM_UNAVAILABLE_MESSAGE as LLM_UNAVAILABLE_TEXT
 from app.agent.llm_client import LLMServiceError, chat_completion, complete_json
 from app.agent.llm_client import complete_email_json
 from app.agent.mcp_client import call_tool, open_mcp_session
+from app.orbit_agents.chat import current_agent_context, current_agent_notes
 from app.agent.stat_engine import calculate_series_statistics
 from app.core.security import mint_internal_token
 from app.policy.engine import (
@@ -561,9 +562,11 @@ async def run_agent_turn(
         workspace_id=workspace_id,
         folder_scope=folder_scope,
         folder_depth=folder_depth,
+        private=current_agent_context() is not None,
     )
 
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history, {"role": "user", "content": llm_message}]
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}, *_agent_messages(), *history,
+                {"role": "user", "content": llm_message}]
     tool_trace: list[dict] = []
     sources_by_doc: dict[str, dict] = {}
     # What the model is actually shown this turn (ACL-filtered tool output
@@ -575,6 +578,11 @@ async def run_agent_turn(
     for past in history:
         if past.get("role") == "user":
             evidence.add_user_message(past.get("content") or "")
+    # Agent mode: the owner's validated memories shown to the model this turn
+    # back the values they contain (a personal answer), as notes WITHOUT a
+    # document id - they never become a company source and open no document.
+    for note in current_agent_notes():
+        evidence.add_user_message(note)
     # Single-slot mutable out-param, same pattern as sources_by_doc/
     # tool_trace above - _ground_with_search sets ["value"] when its
     # results can seed a follow-up ("ouvre le deuxième résultat").
@@ -592,6 +600,7 @@ async def run_agent_turn(
                 max_level=grant.max_level,
                 workspace_id=workspace_id,
                 folder_scope=[folder],
+                private=current_agent_context() is not None,
             )
         )
 
@@ -908,7 +917,7 @@ async def _ground_with_search(
                     "avec le même intitulé et la même année. Si une donnée demandée n'y figure pas, écris "
                     f"« {NO_DATA_ANSWER} » ou « Non disponible dans les sources » - n'invente jamais de valeur. "
                     "Tu peux aussi appeler get_document, search_documents ou search_database pour approfondir "
-                    "si besoin."
+                    "si besoin." + _personal_notes_paragraph()
                 ),
             }
         )
@@ -932,11 +941,32 @@ async def _ground_with_search(
                     "l'utilisateur. Cela peut vouloir dire que l'information n'existe pas, ou qu'elle existe "
                     "mais que le rôle de l'utilisateur n'y donne pas accès. Si la question porte sur une "
                     f"donnée, réponds « {NO_DATA_ANSWER} » - ne donne aucune valeur et n'affirme pas qu'elle "
-                    "n'existe pas dans l'entreprise."
+                    "n'existe pas dans l'entreprise." + _personal_notes_paragraph()
                 ),
             }
         )
     return None
+
+
+def _personal_notes_paragraph() -> str:
+    """Agent mode only: the owner's validated notes, inside the retrieval
+    instructions the model answers from - placed anywhere else, its "only
+    these excerpts" rule hides them. A narrow exception for a question about
+    what the owner asked to remember; for anything else the instructions
+    above stand. Never a company document (no source, no access), and backed
+    in the grounding by these same notes only (run_agent_turn's evidence).
+    Not added to the restricted-match instruction, which stays absolute."""
+    notes = current_agent_notes()
+    if not notes:
+        return ""
+    listed = "\n".join(f"- {note}" for note in notes)
+    return (
+        "\n\nNotes personnelles validées par l'utilisateur - ce ne sont PAS des documents de l'entreprise :\n"
+        f"{listed}\n"
+        "Si, et seulement si, la question porte sur l'une de ces informations personnelles, réponds à partir de "
+        "la note en précisant qu'elle vient de ses notes validées. Pour toute autre question, ignore ces notes et "
+        "applique les consignes ci-dessus."
+    )
 
 
 async def _ground_with_database(
@@ -2659,6 +2689,13 @@ DIRECT_SYSTEM_PROMPT = (
 )
 
 
+def _agent_messages() -> list[dict]:
+    """In agent mode (POST /api/chat with agent=true): the owner's context as a
+    system message of data (app/orbit_agents/chat.py) - never a right."""
+    context = current_agent_context()
+    return [{"role": "system", "content": context}] if context else []
+
+
 async def _answer_from_model(route: Route, history: list[dict], message: str, *, web_note: str | None = None) -> AgentTurnResult:
     """DIRECT_LOCAL / GENERAL_KNOWLEDGE: the local model alone - no document,
     no web, no financial table. Model down: a plain message, nothing else."""
@@ -2670,7 +2707,7 @@ async def _answer_from_model(route: Route, history: list[dict], message: str, *,
     try:
         with turn_stream.answer_phase(), turn_metrics.stage("llm_answer"):
             reply = await chat_completion(
-                [{"role": "system", "content": system}, *history[-6:], {"role": "user", "content": message}],
+                [{"role": "system", "content": system}, *_agent_messages(), *history[-6:], {"role": "user", "content": message}],
                 max_tokens=1400,
             )
     except LLMServiceError as exc:
