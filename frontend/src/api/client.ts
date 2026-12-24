@@ -79,11 +79,39 @@ async function getBlob(path: string): Promise<{ blob: Blob; filename: string | n
   return { blob: await response.blob(), filename }
 }
 
+/** A POST whose answer is read as a stream (server-sent events): the
+ * Response itself, once its status is OK - errors are thrown like request()'s. */
+async function postStream(path: string, body: unknown): Promise<Response> {
+  const token = getToken()
+  const response = await fetch(`/api${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  })
+  if (!response.ok || !response.body) {
+    let detail = response.statusText
+    try {
+      const payload = await response.json()
+      detail = payload.detail || JSON.stringify(payload)
+    } catch {
+      // no JSON body
+    }
+    if (response.status === 401) clearToken()
+    throw new ApiError(response.status, detail)
+  }
+  return response
+}
+
 export const api = {
+  postStream,
   get: <T>(path: string) => request<T>(path),
   getBlob,
-  post: <T>(path: string, body?: unknown) =>
-    request<T>(path, { method: 'POST', body: body !== undefined ? JSON.stringify(body) : undefined }),
+  post: <T>(path: string, body?: unknown, headers?: Record<string, string>) =>
+    request<T>(path, { method: 'POST', body: body !== undefined ? JSON.stringify(body) : undefined, headers }),
   patch: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: 'PATCH', body: body !== undefined ? JSON.stringify(body) : undefined }),
   put: <T>(path: string, body?: unknown) =>

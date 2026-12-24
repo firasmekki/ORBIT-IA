@@ -76,7 +76,10 @@ def test_confirmed_access_denied_raises_one_alert(db, make_test_user):
 
     alerts = _chat_alerts(db)
     assert len(alerts) == 1
-    assert "salaire directeur en 2023" in alerts[0].description
+    # Since 2026-12-24 the Director's alerts carry the refusal, never the
+    # employee's question (chat.MESSAGE_OMITTED).
+    assert "salaire directeur en 2023" not in alerts[0].description
+    assert "[omis : contenu privé]" in alerts[0].description and "Refus :" in alerts[0].description
 
 
 def test_concealed_refusal_still_alerts_on_its_code(db, make_test_user):

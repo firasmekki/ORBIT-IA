@@ -6,15 +6,33 @@ import {
   getLlmStatus,
   getVisionStatus,
   listConversations,
-  sendChatMessage,
+  streamChatMessage,
 } from '../api/endpoints'
+import { NO_PROGRESS, applyProgress, type ChatProgress } from '../lib/chatStream'
 import { ApiError } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import { ConfidentialityBadge, DecisionBadge } from '../components/Badges'
 import { ChartBlock } from '../components/ChartBlock'
 import { SearchResultsBlock } from '../components/SearchResultsBlock'
 import { EmailResultsBlock } from '../components/EmailResultsBlock'
-import { IconTrash } from '../components/Icons'
+import {
+  IconArrowUp,
+  IconChevronDown,
+  IconClose,
+  IconCopy,
+  IconDocument,
+  IconDownload,
+  IconFolder,
+  IconGlobe,
+  IconImage,
+  IconNewChat,
+  IconRegenerate,
+  IconSearch,
+  IconSidebar,
+  IconSparkle,
+  IconTrash,
+} from '../components/Icons'
+import { useToast } from '../components/toastContext'
 import { WorkspacePicker } from '../components/WorkspacePicker'
 import { FolderScopePicker } from '../components/FolderScopePicker'
 import { loadScope, saveScope } from '../lib/folderScope'
@@ -44,6 +62,9 @@ export function ChatPage() {
   const [imagePreviewUrl, setImagePreviewUrl] = useState<string | null>(null)
   const imagePickerRef = useRef<HTMLInputElement>(null)
   const [sending, setSending] = useState(false)
+  // While a turn runs: its current step, then the answer as it is written
+  // (provisional - replaced by the saved, verified message at the end).
+  const [progress, setProgress] = useState<ChatProgress>(NO_PROGRESS)
   const [error, setError] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
   const [showDeleteModal, setShowDeleteModal] = useState(false)
@@ -90,6 +111,29 @@ export function ChatPage() {
   const [llmStatus, setLlmStatus] = useState<LlmStatus | null>(null)
   const [visionStatus, setVisionStatus] = useState<VisionStatus | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const composerRef = useRef<HTMLTextAreaElement>(null)
+  const [historyFilter, setHistoryFilter] = useState('')
+  // Narrow screens: the history is a drawer over the conversation.
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const toast = useToast()
+
+  // The composer grows with its text, up to a few lines.
+  useEffect(() => {
+    const box = composerRef.current
+    if (!box) return
+    box.style.height = 'auto'
+    box.style.height = `${Math.min(box.scrollHeight, 200)}px`
+  }, [input])
+
+  /** A starter from the welcome screen: put in the composer, never sent as is. */
+  function pickStarter(text: string) {
+    setInput(text)
+    window.requestAnimationFrame(() => {
+      const box = composerRef.current
+      box?.focus()
+      box?.setSelectionRange(text.length, text.length)
+    })
+  }
 
   useEffect(() => {
     // The local model loads once, in its own container, independently of
@@ -142,7 +186,7 @@ export function ChatPage() {
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [messages, sending])
+  }, [messages, sending, progress])
 
   useEffect(() => {
     if (!successMessage) return
@@ -288,16 +332,18 @@ export function ChatPage() {
     }
     setMessages((prev) => [...prev, optimisticUser])
     setInput('')
+    setProgress(NO_PROGRESS)
     setSending(true)
 
     try {
-      const response = await sendChatMessage(
+      const response = await streamChatMessage(
         displayedText,
         activeId ?? undefined,
         workspaceId ?? undefined,
         imagePayload,
         folderScope,
         scopeMode,
+        (event) => setProgress((current) => applyProgress(current, event)),
       )
       setImageFile(null)
       setActiveId(response.conversation_id)
@@ -321,6 +367,7 @@ export function ChatPage() {
       ])
     } finally {
       setSending(false)
+      setProgress(NO_PROGRESS)
     }
   }
 
@@ -354,61 +401,104 @@ export function ChatPage() {
     }
   }
 
+  async function copyAnswer(msg: MessageOut) {
+    try {
+      await navigator.clipboard.writeText(msg.content)
+      toast('Réponse copiée dans le presse-papiers.', 'success')
+    } catch {
+      toast('Impossible de copier la réponse.', 'error')
+    }
+  }
+
+  /** The question that produced the answer at `index` - asked again as a new turn. */
+  function questionBefore(index: number): string | null {
+    const question = [...messages.slice(0, index)].reverse().find((m) => m.role === 'user')
+    if (!question || question.content.endsWith(']') && question.content.includes('[image')) return null
+    return question.content
+  }
+
+  const shownConversations = historyFilter.trim()
+    ? conversations.filter((c) => c.title.toLowerCase().includes(historyFilter.trim().toLowerCase()))
+    : conversations
+
   return (
-    <div className="page">
-      <div className="chat-layout">
-        <div className="card chat-history">
+    <div className="page page-chat">
+      <div className={`chat-layout${historyOpen ? ' history-open' : ''}`}>
+        {historyOpen && <div className="chat-history-backdrop" onClick={() => setHistoryOpen(false)} />}
+        <aside className="chat-history" aria-label="Historique des conversations">
           <div className="chat-history-header">
-            <strong style={{ fontSize: 13 }}>Historique</strong>
-            <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={newConversation}>
-              + Nouveau
+            <button type="button" className="btn btn-primary chat-new" onClick={() => { newConversation(); setHistoryOpen(false) }}>
+              <IconNewChat size={16} /> Nouvelle conversation
             </button>
+            <div className="chat-history-search">
+              <IconSearch size={14} />
+              <input
+                placeholder="Rechercher une conversation"
+                aria-label="Rechercher une conversation"
+                value={historyFilter}
+                onChange={(e) => setHistoryFilter(e.target.value)}
+              />
+            </div>
           </div>
           <div className="chat-history-list">
-            {conversations.length === 0 && (
-              <div style={{ color: 'var(--text-muted)', fontSize: 12.5, padding: 10 }}>
-                Aucune conversation pour le moment.
+            <div className="chat-history-label">Conversations</div>
+            {shownConversations.length === 0 && (
+              <div className="chat-history-empty">
+                {conversations.length === 0 ? 'Aucune conversation pour le moment.' : 'Aucune conversation ne correspond.'}
               </div>
             )}
-            {conversations.map((c) => (
+            {shownConversations.map((c) => (
               <div
                 key={c.id}
+                role="button"
+                tabIndex={0}
+                aria-current={c.id === activeId ? 'true' : undefined}
                 className={`chat-history-item${c.id === activeId ? ' active' : ''}`}
-                onClick={() => selectConversation(c.id)}
+                onClick={() => { selectConversation(c.id); setHistoryOpen(false) }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') selectConversation(c.id)
+                }}
               >
                 <span className="chat-history-item-title">{c.title}</span>
                 <button
                   type="button"
                   className="chat-history-item-delete"
                   title="Supprimer cette conversation"
+                  aria-label={`Supprimer la conversation « ${c.title} »`}
                   onClick={(e) => {
                     e.stopPropagation()
                     setConversationToDelete(c)
                   }}
                 >
-                  <IconTrash size={13} />
+                  <IconTrash size={14} />
                 </button>
               </div>
             ))}
           </div>
           {conversations.length > 0 && (
             <div className="chat-history-footer">
-              <button
-                className="btn btn-icon-text"
-                style={{ width: '100%', justifyContent: 'center', padding: '7px 10px', fontSize: 12, color: 'var(--deny)' }}
-                onClick={() => setShowDeleteModal(true)}
-              >
+              <button type="button" className="btn btn-ghost btn-sm chat-history-clear" onClick={() => setShowDeleteModal(true)}>
                 <IconTrash size={14} />
                 Supprimer l'historique
               </button>
             </div>
           )}
-        </div>
+        </aside>
 
-        <div className="card chat-panel">
+        <section className="chat-panel" aria-label="Conversation">
           <div className="chat-panel-header">
-            <button type="button" className="workspace-button" onClick={() => setShowWorkspacePicker(true)}>
-              {workspace?.source ? '🖥️' : '📁'} Workspace : {workspace?.name ?? '…'}
+            <button
+              type="button"
+              className="icon-btn chat-history-toggle"
+              aria-label="Afficher l'historique"
+              onClick={() => setHistoryOpen(true)}
+            >
+              <IconSidebar size={18} />
+            </button>
+            <button type="button" className="workspace-button" onClick={() => setShowWorkspacePicker(true)} title="Changer d'espace de travail">
+              <IconFolder size={15} />
+              <span className="workspace-button-name">{workspace?.name ?? '…'}</span>
+              <IconChevronDown size={14} />
             </button>
             {workspaceId && (
               <FolderScopePicker
@@ -420,52 +510,68 @@ export function ChatPage() {
                 onModeChange={changeScopeMode}
               />
             )}
+            <span className="chat-panel-spacer" />
+            {llmStatus && (
+              <span
+                className={`llm-status ${LLM_STATUS_CLASS[llmStatus.status] ?? 'llm-status-unavailable'}`}
+                title={llmStatus.detail ? `${llmStatus.model} — ${llmStatus.detail}` : llmStatus.model}
+                role="status"
+              >
+                <span className="llm-status-dot" />
+                {llmStatus.message}
+              </span>
+            )}
+          </div>
+          <div className="chat-context">
             <span className="workspace-sync-status" role="status">
               {workspace?.source ? (
-                <span title={`${workspace.source.host_path}\nLu directement par ORBIT (lecture seule), en continu, même page fermée.`}>
+                <span
+                  className={`status ${!workspace.source.enabled ? '' : workspace.source.status === 'scanning' ? 'status-warn' : workspace.source.status === 'missing' || workspace.source.status === 'error' ? 'status-error' : 'status-ok'}`}
+                  title={`${workspace.source.host_path}\nLu directement par ORBIT (lecture seule), en continu, même page fermée.`}
+                >
                   {!workspace.source.enabled
-                    ? '⏸ Synchronisation en pause'
+                    ? 'Synchronisation en pause'
                     : workspace.source.status === 'scanning'
-                      ? `🟡 Analyse du dossier… ${workspace.source.scan_seen ?? 0} élément(s)`
+                      ? `Analyse du dossier… ${workspace.source.scan_seen ?? 0} élément(s)`
                       : workspace.source.status === 'missing' || workspace.source.status === 'error'
-                        ? `🔴 ${workspace.source.error ?? 'Dossier inaccessible'}`
-                        : '🟢 Dossier du PC · synchronisation auto'}
+                        ? workspace.source.error ?? 'Dossier inaccessible'
+                        : 'Dossier du PC · synchronisation auto'}
                 </span>
               ) : syncState === 'syncing' ? (
-                <>
-                  🟡 Synchronisation…
+                <span className="status status-warn">
+                  Synchronisation…
                   {syncProgress && syncProgress.total > 0 && (
                     <>
                       {' '}
                       {syncProgress.phase === 'hashing' ? 'analyse' : 'envoi'} {syncProgress.done + 1}/{syncProgress.total}
                     </>
                   )}
-                </>
+                </span>
               ) : needsPermission ? (
-                <button type="button" className="btn btn-primary" style={{ padding: '3px 10px', fontSize: 12 }} onClick={reauthorizeFolder}>
-                  🔓 Réactiver la synchronisation de « {folderName} »
+                <button type="button" className="btn btn-primary btn-sm" onClick={reauthorizeFolder}>
+                  Réactiver la synchronisation de « {folderName} »
                 </button>
               ) : syncState === 'error' ? (
-                <span title={syncError ?? syncReport?.failed.map((f) => `${f.relative_path} : ${f.reason}`).join('\n')}>
-                  🔴 Synchronisation incomplète{syncReport ? ` (${syncReport.failed.length} échec(s))` : ''}
+                <span className="status status-error" title={syncError ?? syncReport?.failed.map((f) => `${f.relative_path} : ${f.reason}`).join('\n')}>
+                  Synchronisation incomplète{syncReport ? ` (${syncReport.failed.length} échec(s))` : ''}
                 </span>
               ) : folderName ? (
-                <span title={`Le dossier « ${folderName} » est vérifié toutes les ${FOLDER_POLL_MS / 1000} s : nouveaux fichiers et sous-dossiers ajoutés automatiquement.`}>
-                  🟢 {syncState === 'synced' ? 'Synchronisé' : 'Connecté'} · surveillance auto
+                <span className="status status-ok" title={`Le dossier « ${folderName} » est vérifié toutes les ${FOLDER_POLL_MS / 1000} s : nouveaux fichiers et sous-dossiers ajoutés automatiquement.`}>
+                  {syncState === 'synced' ? 'Synchronisé' : 'Connecté'} · surveillance auto
                   {lastSyncAt && <span className="workspace-count"> · {lastSyncAt.toLocaleTimeString('fr-FR')}</span>}
                 </span>
               ) : (
                 <>
                   {workspace?.folder_name && !workspace.is_default ? (
-                    <span title="Ce dossier a été synchronisé depuis un autre navigateur ou une autre adresse ; reconnectez-le ici pour reprendre la synchronisation automatique.">
-                      ⚠ Dossier « {workspace.folder_name} » non connecté sur ce navigateur
+                    <span className="status status-warn" title="Ce dossier a été synchronisé depuis un autre navigateur ou une autre adresse ; reconnectez-le ici pour reprendre la synchronisation automatique.">
+                      Dossier « {workspace.folder_name} » non connecté sur ce navigateur
                     </span>
                   ) : (
-                    <span>⚪ Aucun dossier synchronisé</span>
+                    <span className="status">Aucun dossier synchronisé</span>
                   )}
                   {isWorkspaceSupported() && (
-                    <button type="button" className="btn btn-primary" style={{ padding: '3px 10px', fontSize: 12 }} onClick={handleConnectClick}>
-                      📂 {workspace?.folder_name && !workspace.is_default ? 'Reconnecter' : 'Importer un petit dossier depuis le navigateur'}
+                    <button type="button" className="btn btn-sm" onClick={handleConnectClick}>
+                      {workspace?.folder_name && !workspace.is_default ? 'Reconnecter' : 'Importer un dossier'}
                     </button>
                   )}
                 </>
@@ -475,13 +581,13 @@ export function ChatPage() {
                   Total : {syncReport.totalFiles} · indexables : {syncReport.localFiles} · ignorés : {syncReport.ignored.length} · erreurs réelles : {syncReport.failed.length}
                 </span>
               )}
-              {workspace && <span className="workspace-count">🔎 {workspace.document_count} indexé(s)</span>}
+              {workspace && <span className="workspace-count">{workspace.document_count} document(s) indexé(s)</span>}
               {workspace && workspace.pending_count > 0 && (
                 <span
                   className="workspace-count"
                   title="Fichiers déjà copiés dans ORBIT ; lecture du contenu (texte, OCR) puis recherche par le sens en arrière-plan."
                 >
-                  ⟳ {workspace.pending_count} en cours d'analyse
+                  · {workspace.pending_count} en cours d'analyse
                 </span>
               )}
               {syncReport && (
@@ -524,53 +630,69 @@ export function ChatPage() {
               )}
             </span>
             {folderName && !needsPermission && canSync && syncState !== 'syncing' && (
-              <button type="button" className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={syncNow}>
-                ⟳ Synchroniser
+              <button type="button" className="btn btn-ghost btn-sm" onClick={syncNow}>
+                Synchroniser
               </button>
-            )}
-            <button type="button" className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setShowWorkspacePicker(true)}>
-              Changer
-            </button>
-            {llmStatus && (
-              <span
-                className={`llm-status ${LLM_STATUS_CLASS[llmStatus.status] ?? 'llm-status-unavailable'}`}
-                title={llmStatus.detail ? `${llmStatus.model} — ${llmStatus.detail}` : llmStatus.model}
-                role="status"
-              >
-                <span className="llm-status-dot" />
-                {llmStatus.message}
-              </span>
             )}
           </div>
           <div className="chat-messages" ref={scrollRef}>
-            {messages.length === 0 && <ChatWelcome />}
+            <div className="chat-thread">
+            {messages.length === 0 && <ChatWelcome onPick={pickStarter} />}
 
             {messages.map((msg, index) => (
               <div key={msg.id} className={`msg-row ${msg.role}${isDeniedMessage(msg) ? ' denied' : ''}`}>
-                <div className="msg-avatar">{msg.role === 'user' ? (user?.full_name[0] ?? 'U') : 'IA'}</div>
-                <div style={{ minWidth: 0 }}>
+                <div className="msg-avatar" aria-hidden="true">
+                  {msg.role === 'user' ? (user?.full_name[0] ?? 'U') : <IconSparkle size={15} />}
+                </div>
+                <div className="msg-body">
                   {msg.role === 'assistant' ? (
                     <div className={`msg-bubble msg-markdown${msg.answer_mode === 'unavailable' ? ' msg-unavailable' : ''}`}>
                       <MarkdownMessage content={msg.content} />
-                      {answerModeLabel(msg.answer_mode) && (
-                        <div className={`answer-mode answer-mode-${msg.answer_mode}`}>{answerModeLabel(msg.answer_mode)}</div>
-                      )}
                     </div>
                   ) : (
                     <div className="msg-bubble">{msg.content}</div>
                   )}
 
-                  {msg.role === 'assistant' && looksLikeReport(msg.content) && (
+                  {msg.role === 'assistant' && !msg.id.startsWith('error-') && (
                     <div className="msg-actions">
+                      {answerModeLabel(msg.answer_mode) && (
+                        <span className={`answer-mode answer-mode-${msg.answer_mode}`}>{answerModeLabel(msg.answer_mode)}</span>
+                      )}
                       <button
                         type="button"
-                        className="btn"
-                        disabled={exportingId === msg.id}
-                        onClick={() => exportPdf(msg, index)}
-                        title="Télécharger cette réponse sous forme de fichier PDF (texte, titres, tableaux et sources)"
+                        className="icon-btn msg-action"
+                        aria-label="Copier la réponse"
+                        data-tooltip="Copier"
+                        data-tooltip-pos="bottom"
+                        onClick={() => copyAnswer(msg)}
                       >
-                        {exportingId === msg.id ? 'Génération du PDF…' : '⬇ Télécharger en PDF'}
+                        <IconCopy size={15} />
                       </button>
+                      {index === messages.length - 1 && questionBefore(index) && (
+                        <button
+                          type="button"
+                          className="icon-btn msg-action"
+                          aria-label="Régénérer la réponse"
+                          data-tooltip="Régénérer"
+                          data-tooltip-pos="bottom"
+                          disabled={sending}
+                          onClick={() => send(questionBefore(index) ?? '')}
+                        >
+                          <IconRegenerate size={15} />
+                        </button>
+                      )}
+                      {looksLikeReport(msg.content) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={exportingId === msg.id}
+                          onClick={() => exportPdf(msg, index)}
+                          title="Télécharger cette réponse sous forme de fichier PDF (texte, titres, tableaux et sources)"
+                        >
+                          <IconDownload size={15} />
+                          {exportingId === msg.id ? 'Génération du PDF…' : 'PDF'}
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -608,13 +730,15 @@ export function ChatPage() {
                           {splitSources(msg.sources).local.map((s, i) => (
                             <div key={s.document_id ?? `local-${i}`} className="source-item">
                               <div className="source-item-title">
-                                📄 {s.citation ? `[${s.citation}] ` : ''}
-                                {s.title} {s.confidentiality && <ConfidentialityBadge level={s.confidentiality} />}{' '}
+                                <IconDocument size={14} />
+                                {s.citation && <span className="source-cite">{s.citation}</span>}
+                                <span className="source-item-name">{s.title}</span>
+                                {s.confidentiality && <ConfidentialityBadge level={s.confidentiality} />}
                                 {s.department && <span className="dept-tag">{s.department}</span>}
                               </div>
                               {s.relative_path && workspace && (
                                 <div className="source-item-path">
-                                  📁 {workspace.name}/{s.relative_path}
+                                  {workspace.name}/{s.relative_path}
                                   {s.page ? `, page ${s.page}` : ''}
                                 </div>
                               )}
@@ -632,7 +756,8 @@ export function ChatPage() {
                             return (
                               <div key={`web-${i}`} className="source-item">
                                 <div className="source-item-title">
-                                  🌐 {s.citation ? `[${s.citation}] ` : ''}
+                                  <IconGlobe size={14} />
+                                  {s.citation && <span className="source-cite">{s.citation}</span>}
                                   {href ? (
                                     <a href={href} target="_blank" rel="noopener noreferrer">
                                       {s.title}
@@ -648,7 +773,6 @@ export function ChatPage() {
                                   {s.domain}
                                   {s.published ? ` · publié : ${s.published.slice(0, 10)}` : ''}
                                   {s.accessed_at ? ` · consulté le ${s.accessed_at.slice(0, 10)}` : ''}
-                                  {s.provider ? ` · via ${s.provider}` : ''}
                                 </div>
                                 {href && <div className="source-item-url mono">{href}</div>}
                                 <div className="source-item-excerpt">{s.excerpt}</div>
@@ -679,45 +803,68 @@ export function ChatPage() {
 
             {sending && (
               <div className="msg-row assistant">
-                <div className="msg-avatar">IA</div>
-                <div className="msg-bubble">
-                  <div className="typing-indicator">
-                    <span />
-                    <span />
-                    <span />
+                <div className="msg-avatar" aria-hidden="true">
+                  <IconSparkle size={15} />
+                </div>
+                <div className="msg-body">
+                  <div className={`msg-bubble${progress.text ? ' msg-markdown msg-streaming' : ''}`} aria-busy="true">
+                    {progress.text ? (
+                      <MarkdownMessage content={progress.text} streaming />
+                    ) : (
+                      <div className="stream-pending">
+                        <div className="typing-indicator">
+                          <span />
+                          <span />
+                          <span />
+                        </div>
+                        <span className="stream-stage" role="status">
+                          {progress.stage ?? 'Réflexion…'}
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
             )}
+            </div>
           </div>
 
+          <div className="chat-composer-wrap">
           {error && (
-            <div className="error-banner" style={{ margin: '0 16px' }}>
+            <div className="error-banner" role="alert">
               {error}
             </div>
           )}
           {successMessage && (
-            <div className="success-banner" style={{ margin: '0 16px' }}>
-              ✓ {successMessage}
+            <div className="success-banner" role="status">
+              {successMessage}
             </div>
           )}
 
           <div className="chat-composer">
             {imageFile && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12 }}>
-                {imagePreviewUrl && <img src={imagePreviewUrl} alt="Aperçu de l’image jointe" style={{ maxWidth: 96, maxHeight: 72, objectFit: 'contain', borderRadius: 4 }} />}
-                <span>Image jointe : {imageFile.name} ({(imageFile.size / 1024 / 1024).toFixed(1)} Mio)</span>
-                <button type="button" className="btn" onClick={() => setImageFile(null)} disabled={sending}>Retirer</button>
+              <div className="composer-attachment">
+                {imagePreviewUrl && <img src={imagePreviewUrl} alt="Aperçu de l’image jointe" />}
+                <span className="composer-attachment-name">
+                  {imageFile.name} · {(imageFile.size / 1024 / 1024).toFixed(1)} Mio
+                </span>
+                <button type="button" className="icon-btn" aria-label="Retirer l'image" onClick={() => setImageFile(null)} disabled={sending}>
+                  <IconClose size={15} />
+                </button>
               </div>
             )}
             <textarea
-              className="input"
+              ref={composerRef}
+              className="chat-input"
+              rows={1}
+              aria-label="Votre question"
               placeholder={CHAT_INPUT_PLACEHOLDER}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               disabled={sending}
             />
+            <div className="composer-bar">
             <input
               ref={imagePickerRef}
               type="file"
@@ -736,22 +883,30 @@ export function ChatPage() {
             />
             <button
               type="button"
-              className="btn"
+              className="btn btn-ghost btn-sm"
               onClick={() => imagePickerRef.current?.click()}
               disabled={sending || visionStatus?.status !== 'ready'}
-              title={visionStatus?.status === 'ready' ? visionStatus.model : 'Le moteur vision est indisponible.'}
+              title={visionStatus?.status === 'ready' ? `Joindre une image (${visionStatus.model})` : 'Le moteur vision est indisponible.'}
             >
+              <IconImage size={16} />
               {visionStatus?.status === 'ready' ? 'Image' : visionStatus?.status === 'loading' ? 'Vision…' : 'Vision indisponible'}
             </button>
+            <span className="composer-hint">Entrée pour envoyer · Maj + Entrée pour un saut de ligne</span>
             <button
-              className="btn btn-primary"
+              className="btn btn-primary composer-send"
+              aria-label="Envoyer"
               onClick={() => send(input)}
               disabled={sending || (!input.trim() && !imageFile) || Boolean(imageFile && visionStatus?.status !== 'ready')}
             >
-              Envoyer
+              <IconArrowUp size={17} />
             </button>
+            </div>
           </div>
-        </div>
+          <p className="composer-disclaimer">
+            Les réponses s'appuient sur les documents auxquels vous avez accès. Vérifiez les informations importantes dans les sources.
+          </p>
+          </div>
+        </section>
       </div>
 
       {showDeleteModal && (
@@ -820,10 +975,10 @@ function DeleteHistoryModal({
     <div className="modal-overlay" onClick={deleting ? undefined : onClose}>
       <div className="modal-card" style={{ maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <h3>⚠️ Supprimer tout l'historique ?</h3>
+          <h3>Supprimer tout l'historique ?</h3>
           {!deleting && (
             <button className="modal-close" onClick={onClose}>
-              ✕
+              <IconClose size={16} />
             </button>
           )}
         </div>
@@ -839,8 +994,7 @@ function DeleteHistoryModal({
             </button>
             <button
               type="button"
-              className="btn"
-              style={{ background: 'var(--deny)', borderColor: 'var(--deny)', color: '#fff' }}
+              className="btn btn-danger-solid"
               onClick={handleConfirm}
               disabled={deleting}
             >
@@ -887,7 +1041,7 @@ function DeleteConversationModal({
           <h3>Supprimer cette conversation ?</h3>
           {!deleting && (
             <button className="modal-close" onClick={onClose}>
-              ✕
+              <IconClose size={16} />
             </button>
           )}
         </div>
@@ -906,8 +1060,7 @@ function DeleteConversationModal({
             </button>
             <button
               type="button"
-              className="btn"
-              style={{ background: 'var(--deny)', borderColor: 'var(--deny)', color: '#fff' }}
+              className="btn btn-danger-solid"
               onClick={handleConfirm}
               disabled={deleting}
             >

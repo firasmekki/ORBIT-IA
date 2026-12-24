@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import logging
@@ -7,6 +8,8 @@ from typing import Annotated
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.agent.local_files import MAX_SEARCH_FILES, MAX_SEARCH_TOTAL_BYTES, is_safe_relative_path
@@ -23,11 +26,15 @@ from app.agent.vision_client import (
 from app.core.config import get_settings
 from app.agent.intent import detect_keyword_intent, detect_search_intent
 from app.agent.orchestrator import AgentTurnResult, run_agent_turn
+from app.agent import turn_stream
+from app.core import turn_metrics
+from app.orbit_agents.chat import agent_context, build_turn_context, handle_agent_command
+from app.orbit_agents.profiles import get_or_create_profile
 from app.core.activity import foreground_turn
 from app.core.alert_service import create_alert, security_event_key
 from app.core.secrets_filter import redact_payload, redact_secrets
 from app.core.audit_logger import log_event
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.deps import get_current_user
 from app.models.alert import Alert
 from app.models.audit import AuditLog
@@ -58,19 +65,24 @@ HISTORY_LIMIT = 8
 
 async def _timed_turn(username: str, **kwargs) -> AgentTurnResult:
     """run_agent_turn with its start, end and duration logged - the model
-    calls inside it are logged one by one by model_provider."""
+    calls inside it are logged one by one by model_provider - plus one
+    "chat turn metrics" line: route, time to first token, time per stage,
+    model calls, external requests, cache hits (app/core/turn_metrics.py)."""
     started = time.monotonic()
     logger.info("chat turn start user=%s folders=%d", username, len(kwargs.get("folder_scope") or []))
-    try:
-        with foreground_turn():
-            result = await run_agent_turn(**kwargs)
-    except Exception:
-        logger.info("chat turn end user=%s failed after %.1fs", username, time.monotonic() - started)
-        raise
-    logger.info(
-        "chat turn end user=%s duration=%.1fs sources=%d degraded=%s",
-        username, time.monotonic() - started, len(result.sources or []), result.degraded,
-    )
+    with turn_metrics.measure_turn() as metrics:
+        try:
+            with foreground_turn():
+                result = await run_agent_turn(**kwargs)
+        except Exception:
+            logger.info("chat turn end user=%s failed after %.1fs", username, time.monotonic() - started)
+            logger.info("chat turn metrics user=%s failed %s", username, metrics.summary())
+            raise
+        logger.info(
+            "chat turn end user=%s duration=%.1fs sources=%d degraded=%s",
+            username, time.monotonic() - started, len(result.sources or []), result.degraded,
+        )
+        logger.info("chat turn metrics user=%s %s", username, metrics.summary())
     return result
 
 
@@ -168,10 +180,13 @@ def _workspace_or_403(db: Session, user: User, workspace_id) -> Workspace:
 @router.get("/conversations", response_model=list[ConversationSummary])
 def list_conversations(
     workspace_id: Annotated[uuid.UUID | None, Query(description="Uniquement les conversations de cet espace")] = None,
+    agent: Annotated[bool | None, Query(description="true : uniquement celles de Mon Agent")] = None,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> list[Conversation]:
     query = db.query(Conversation).filter(Conversation.user_id == user.id, Conversation.deleted_at.is_(None))
+    if agent is not None:
+        query = query.filter(Conversation.agent.is_(agent))
     if workspace_id is not None:
         if workspace_id == DEFAULT_WORKSPACE_ID:
             # Conversations from before workspaces existed belong to the default one.
@@ -385,6 +400,10 @@ async def chat(
 
     message_text = payload.message.strip() or "Analyse l’image jointe."
     folder_scope = _folder_scope(payload.folder_scope)
+    if payload.agent and get_or_create_profile(db, user).status != "active":
+        # Checked before anything is stored: a suspended agent answers nothing.
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT,
+                            detail="Votre agent est suspendu par l'administration : le mode Agent est indisponible.")
     # An attached image is described by the vision model (Qwen3-VL) FIRST;
     # its observation then travels apart from the user's words
     # (run_agent_turn image_observation) - never glued to the message, where
@@ -446,7 +465,7 @@ async def chat(
     else:
         workspace = _workspace_or_403(db, user, payload.workspace_id)
         title = message_text[:60]
-        conv = Conversation(user_id=user.id, title=title, workspace_id=workspace.id)
+        conv = Conversation(user_id=user.id, title=title, workspace_id=workspace.id, agent=payload.agent)
         db.add(conv)
         db.commit()
         db.refresh(conv)
@@ -500,28 +519,94 @@ async def chat(
     if grant is None:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Votre rôle n'est pas reconnu par le système de permissions.")
 
-    if payload.scope_mode == "all":
+    # Agent mode: a memory proposal or a mission plan is answered by the agent
+    # itself (app/orbit_agents/chat.py); anything else is the usual turn, with
+    # the owner's context as data.
+    agent_turn = None
+    if payload.agent and observation is None:
+        agent_turn = await handle_agent_command(db, user, message_text, workspace_id=workspace.id)
+    if agent_turn is not None:
+        result = AgentTurnResult(answer=agent_turn.answer, tool_trace=agent_turn.tool_trace, answer_mode="direct")
+    elif payload.scope_mode == "all":
         result = await _search_all_workspaces(db, user, grant, message_text)
     else:
         folder_depth = "direct" if payload.scope_mode == "folder" else "recursive"
-        result = await _timed_turn(user.username,
-            user_id=str(user.id),
-            grant=grant,
-            message=message_text,
-            image_observation=observation,
-            history=history,
-            last_reference_context=last_reference_context,
-            workspace_index=payload.workspace_index,
-            workspace_id=str(workspace.id),
-            workspace_name=_scoped_name(workspace, folder_scope, folder_depth),
-            folder_scope=folder_scope,
-            folder_depth=folder_depth,
-            timezone=payload.timezone,
-        )
+        with agent_context(build_turn_context(db, user, message_text) if payload.agent else None):
+            result = await _timed_turn(user.username,
+                user_id=str(user.id),
+                grant=grant,
+                message=message_text,
+                image_observation=observation,
+                history=history,
+                last_reference_context=last_reference_context,
+                workspace_index=payload.workspace_index,
+                workspace_id=str(workspace.id),
+                workspace_name=_scoped_name(workspace, folder_scope, folder_depth),
+                folder_scope=folder_scope,
+                folder_depth=folder_depth,
+                timezone=payload.timezone,
+            )
 
     if vision_trace is not None:  # the vision model really ran: shown first in "actions effectuées"
         result.tool_trace = [vision_trace, *result.tool_trace]
     return _persist_assistant_turn(db, conv=conv, user=user, original_message=stored_user_message, result=result)
+
+
+# Streamed turns still running after their client left: they finish and are
+# saved like any other turn (kept referenced so they are not collected).
+_detached_turns: set[asyncio.Task] = set()
+STREAM_ERROR = "Une erreur est survenue, réessayez."
+
+
+def _sse(event: dict) -> str:
+    return f"event: {event['type']}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+
+
+@router.post("/chat/stream")
+async def chat_stream(payload: ChatRequest, user: User = Depends(get_current_user)) -> StreamingResponse:
+    """Exactly the turn of POST /api/chat (same checks, same persistence, same
+    audit), sent as server-sent events while it runs:
+        stage  {"label"}     a step, in words for the user ("Recherche sur Internet…")
+        delta  {"text"}      the answer as the model writes it - provisional
+        done   {"response"}  the ChatResponse /api/chat would have returned:
+                             its message replaces the provisional text (URLs,
+                             citations and numbers checked)
+        error  {"status", "detail"}  what /api/chat would have refused with
+    If the client leaves, the turn still finishes and is saved."""
+    user_id = user.id
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def run_turn() -> None:
+        # Its own session: this task can outlive the request's dependencies.
+        db = SessionLocal()
+        try:
+            owner = db.get(User, user_id)
+            with turn_stream.stream_to(queue.put_nowait):
+                response = await chat(payload, db=db, user=owner)
+            queue.put_nowait({"type": "done", "response": jsonable_encoder(response)})
+        except HTTPException as exc:
+            queue.put_nowait({"type": "error", "status": exc.status_code, "detail": exc.detail})
+        except Exception as exc:  # noqa: BLE001 - reported like /api/chat's 500, cause in the logs only
+            logger.error("chat stream turn failed: %s", type(exc).__name__)
+            queue.put_nowait({"type": "error", "status": 500, "detail": STREAM_ERROR})
+        finally:
+            db.close()
+            queue.put_nowait(None)
+
+    task = asyncio.create_task(run_turn())
+    _detached_turns.add(task)
+    task.add_done_callback(_detached_turns.discard)
+
+    async def events():
+        yield ": ok\n\n"  # headers and a first byte at once: the chat shows it is working
+        while (event := await queue.get()) is not None:
+            yield _sse(event)
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        # X-Accel-Buffering: nginx (frontend/nginx.conf) passes each event on at once.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/chat/resume", response_model=ChatResponse)
@@ -636,13 +721,32 @@ async def chat_resume(
     return _persist_assistant_turn(db, conv=conv, user=user, original_message=last_user_msg.content, result=result)
 
 
+# The audit and the alerts never hold what an employee typed (a question, a
+# tool argument, a memory): the Director reads them. They keep who, when,
+# which tools, the decisions and the policy's own refusal reasons.
+MESSAGE_OMITTED = "[omis : contenu privé]"
+
+
+def _private_trace(tool_trace: list[dict]) -> list[dict]:
+    """A chat turn as the audit keeps it: which tool, the decision, the
+    technical code - never the arguments (the employee's words, a memory, a
+    name the model typed). A policy refusal keeps its reason, which is the
+    policy engine's text, not the user's."""
+    return [
+        {"tool": t.get("tool"), "decision": t.get("decision"), "code": t.get("code"),
+         **({"reason": t.get("reason")} if t.get("code") == ACCESS_DENIED else {}),
+         **({"alert_raised": True} if t.get("alert_raised") else {})}
+        for t in tool_trace
+    ]
+
+
 def _persist_assistant_turn(
-    db: Session, *, conv: Conversation, user: User, original_message: str, result: AgentTurnResult
+    db: Session, *, conv: Conversation, user: User, original_message: str, result: AgentTurnResult,
 ) -> ChatResponse:
     """Shared tail for chat()/chat_resume(): either the turn is still
     pending a client-side file read (nothing persisted yet - there is no
     answer to save), or it's complete and gets persisted/audited exactly
-    like every chat turn always has."""
+    like every chat turn always has (without the user's text: MESSAGE_OMITTED)."""
     if result.pending_client_action is not None:
         return ChatResponse(
             conversation_id=conv.id,
@@ -708,13 +812,10 @@ def _persist_assistant_turn(
         resource_id=str(conv.id),
         reason="one or more tool calls were denied" if policy_denials else "ok",
         extra={
-            "message_preview": (
-                "[message d'email omis]" if any(t.get("tool") in {"search_emails", "read_email", "draft_email"}
-                                               for t in result.tool_trace)
-                else redact_secrets(original_message[:200])
-            ),
-            "tool_trace": result.tool_trace,
+            "message_preview": MESSAGE_OMITTED,
+            "tool_trace": _private_trace(result.tool_trace),
             "degraded": result.degraded,
+            "private_content": True,
         },
     )
     if tool_errors:
@@ -729,7 +830,8 @@ def _persist_assistant_turn(
             resource_type="conversation",
             resource_id=str(conv.id),
             reason="; ".join(f"{t['tool']} → {t.get('code')}" for t in tool_errors),
-            extra={"errors": [{"tool": t["tool"], "code": t.get("code"), "reason": t.get("reason")} for t in tool_errors]},
+            extra={"errors": [{"tool": t["tool"], "code": t.get("code"),
+                               "reason": MESSAGE_OMITTED} for t in tool_errors]},
         )
 
     if unalerted_denials:
@@ -740,7 +842,7 @@ def _persist_assistant_turn(
             username=user.username,
             role=user.role,
             title=f"Tentative d'accès refusée dans l'assistant IA ({user.full_name})",
-            description=f"Question posée : « {original_message[:300]} »\nRefus : {reasons}",
+            description=f"Question posée : « {MESSAGE_OMITTED} »\nRefus : {reasons}",
             resource_type="conversation",
             resource_id=str(conv.id),
             # The same refusal on the same question in the same conversation

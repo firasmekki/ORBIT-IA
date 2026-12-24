@@ -31,7 +31,7 @@ from app.core.alert_service import create_alert, security_event_key
 from app.core.audit_logger import log_event
 from app.core.database import SessionLocal
 from app.core.storage import download_file
-from app.mcp.context import IdentityError, IdentityExpired, extract_identity
+from app.mcp.context import PRIVATE_OMITTED, IdentityError, IdentityExpired, extract_identity, is_private_call
 from app.models.document import Document, DocumentPage
 from app.models.finance import FinancialRecord
 from app.models.user import User
@@ -130,7 +130,23 @@ def _document_names(doc: Document) -> list[str]:
     return [normalize(n) for n in names if n]
 
 
+# What the employee or the model TYPED (search text, a name or section looked
+# up, a chart title). It stays out of the audit rows of every private call (all
+# chat turns and missions - app/core/security.py::mint_internal_token), which the Director reads: the row keeps who, which tool, the
+# decision, the counts and the company documents touched.
+_PRIVATE_TEXT_FIELDS = ("query", "filters", "document_name", "section", "topic", "sheet_name", "validation_error")
+
+
+def _private_extra(action: str, extra: dict | None) -> dict | None:
+    if not is_private_call() or extra is None:
+        return extra
+    hidden = _PRIVATE_TEXT_FIELDS + (("title",) if action == "MCP_GENERATE_CHART" else ())
+    return {**{k: (PRIVATE_OMITTED if k in hidden else v) for k, v in extra.items()}, "private_content": True}
+
+
 def _audit(db, *, user: User | None, role: str | None, action: str, decision: str, **kwargs) -> None:
+    if "extra" in kwargs:
+        kwargs["extra"] = _private_extra(action, kwargs["extra"])
     log_event(
         user_id=user.id if user else None,
         username=user.username if user else None,

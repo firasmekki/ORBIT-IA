@@ -436,6 +436,8 @@ export interface ConversationSummary {
   title: string
   created_at: string
   workspace_id: string | null
+  /** Started from Mon Agent (POST /api/chat with agent: true). */
+  agent?: boolean
 }
 
 export interface ConversationDetail extends ConversationSummary {

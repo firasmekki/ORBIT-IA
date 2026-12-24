@@ -33,6 +33,8 @@ def bootstrap_schema(conn: Connection) -> None:
     conn.execute(text("CREATE EXTENSION IF NOT EXISTS unaccent"))
     Base.metadata.create_all(bind=conn)
 
+    # ORBIT Agents B2: the employee's job title on their agent profile.
+    conn.execute(text("ALTER TABLE agent_profiles ADD COLUMN IF NOT EXISTS job_title VARCHAR(120) NOT NULL DEFAULT ''"))
     conn.execute(text("ALTER TABLE documents ADD COLUMN IF NOT EXISTS content_hash VARCHAR(64)"))
 
     # Workspaces (app/models/workspace.py). Every existing document lands in
@@ -172,6 +174,8 @@ def bootstrap_schema(conn: Connection) -> None:
     # transaction is).
     conn.execute(text("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_conversations_deleted_at ON conversations (deleted_at)"))
+    # Conversations started from "Mon Agent" (ORBIT Agents): older rows are not.
+    conn.execute(text("ALTER TABLE conversations ADD COLUMN IF NOT EXISTS agent BOOLEAN NOT NULL DEFAULT false"))
 
     # Links a Director-facing alert to the immutable audit_logs row that
     # backs it - see Alert.audit_log_id's docstring.

@@ -22,8 +22,16 @@ export function PermissionsPage() {
   const [managedMethod, setManagedMethod] = useState<'verified_domain'|'director_attestation'>('verified_domain')
 
   useEffect(() => {
-    Promise.all([adminPolicyMatrix(), adminEmailAccounts(), adminListUsers(), adminEmailAudit()])
-      .then(([p, a, u, h]) => { setPolicy(p); setEmailAccounts(a.accounts); setEmailPermissions(a.permissions); setUsers(u); setEmailAudit(h.events) })
+    // Each part loads on its own: the role matrix still shows when the email
+    // administration is unavailable, and the reverse.
+    Promise.allSettled([adminPolicyMatrix(), adminEmailAccounts(), adminListUsers(), adminEmailAudit()])
+      .then(([p, a, u, h]) => {
+        if (p.status === 'fulfilled') setPolicy(p.value)
+        if (a.status === 'fulfilled') { setEmailAccounts(a.value.accounts); setEmailPermissions(a.value.permissions) }
+        else setEmailError("L'administration des comptes email est indisponible pour le moment.")
+        if (u.status === 'fulfilled') setUsers(u.value)
+        if (h.status === 'fulfilled') setEmailAudit(h.value.events)
+      })
       .finally(() => setLoading(false))
   }, [])
 

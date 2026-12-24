@@ -1,6 +1,9 @@
 import { Fragment, useEffect, useState } from 'react'
 import { listAuditLogs } from '../api/endpoints'
 import { DecisionBadge, RoleBadge } from '../components/Badges'
+import { IconDownload, IconSearch } from '../components/Icons'
+import { useToast } from '../components/toastContext'
+import { auditCsv, searchAudit } from '../lib/auditExport'
 import type { AuditLogOut } from '../types'
 
 const PAGE_SIZE = 40
@@ -16,6 +19,22 @@ export function AuditLogsPage() {
   const [offset, setOffset] = useState(0)
   const [loading, setLoading] = useState(true)
   const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const toast = useToast()
+  const shown = searchAudit(items, query)
+
+  function exportCsv() {
+    const blob = new Blob([auditCsv(shown)], { type: 'text/csv;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `journal-audit-${new Date().toISOString().slice(0, 10)}.csv`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    toast(`${shown.length} événement(s) exporté(s).`, 'success')
+  }
 
   useEffect(() => {
     setOffset(0)
@@ -42,26 +61,48 @@ export function AuditLogsPage() {
 
   return (
     <div className="page">
-      <div className="page-header">
-        <h1>Journal d'audit</h1>
-        <p>
-          Trace immuable de chaque accès et refus : connexions, lectures de documents, appels d'outils MCP et
-          messages envoyés à l'assistant. Réservé au rôle Directeur.
-        </p>
-      </div>
-
-      <div className="filter-bar">
-        <select className="input" style={{ width: 200 }} value={decision} onChange={(e) => setDecision(e.target.value as '' | 'ALLOW' | 'DENY')}>
-          <option value="">Toutes les décisions</option>
-          <option value="ALLOW">Autorisé uniquement</option>
-          <option value="DENY">Refusé uniquement</option>
-        </select>
-        <span style={{ color: 'var(--text-muted)', fontSize: 13 }}>
-          {total} événement{total > 1 ? 's' : ''}
-        </span>
+      <div className="page-header toolbar">
+        <div>
+          <h1>Journal d'audit</h1>
+          <p>
+            Trace immuable de chaque accès et refus : connexions, lectures de documents, appels d'outils MCP et
+            messages envoyés à l'assistant.
+          </p>
+        </div>
+        <button type="button" className="btn" onClick={exportCsv} disabled={shown.length === 0}>
+          <IconDownload size={15} /> Exporter (CSV)
+        </button>
       </div>
 
       <div className="card">
+        <div className="card-toolbar">
+          <div className="doc-search">
+            <IconSearch size={15} />
+            <input
+              placeholder="Rechercher un utilisateur, une action, un motif…"
+              aria-label="Rechercher dans le journal"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <div className="segmented" role="group" aria-label="Décision">
+            {(
+              [
+                ['', 'Toutes'],
+                ['ALLOW', 'Autorisées'],
+                ['DENY', 'Refusées'],
+              ] as const
+            ).map(([value, label]) => (
+              <button key={label} type="button" aria-pressed={decision === value} onClick={() => setDecision(value)}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="muted-sm">
+            {query ? `${shown.length} sur ${items.length} chargé(s) · ` : ''}
+            {total} événement{total > 1 ? 's' : ''}
+          </span>
+        </div>
         <div className="table-wrap">
           <table className="data-table">
             <thead>
@@ -77,14 +118,19 @@ export function AuditLogsPage() {
               </tr>
             </thead>
             <tbody>
-              {items.map((log) => {
+              {shown.map((log) => {
                 const hasDetail = Boolean(log.extra && Object.keys(log.extra).length > 0)
                 const expanded = expandedId === log.id
                 return (
                   <Fragment key={log.id}>
                     <tr
-                      style={hasDetail ? { cursor: 'pointer' } : undefined}
+                      className={hasDetail ? 'row-clickable' : undefined}
+                      tabIndex={hasDetail ? 0 : undefined}
+                      aria-expanded={hasDetail ? expanded : undefined}
                       onClick={() => hasDetail && setExpandedId(expanded ? null : log.id)}
+                      onKeyDown={(e) => {
+                        if (hasDetail && e.key === 'Enter') setExpandedId(expanded ? null : log.id)
+                      }}
                     >
                       <td className="mono" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
                         {new Date(log.created_at).toLocaleString('fr-FR')}
@@ -102,7 +148,7 @@ export function AuditLogsPage() {
                       </td>
                       <td style={{ fontSize: 12.5, color: 'var(--text-muted)', maxWidth: 280 }}>{log.reason ?? '—'}</td>
                       <td style={{ fontSize: 11.5, color: 'var(--accent-strong)', whiteSpace: 'nowrap' }}>
-                        {hasDetail ? (expanded ? 'Masquer ▲' : 'Détails ▼') : ''}
+                        {hasDetail ? (expanded ? 'Masquer' : 'Détails') : ''}
                       </td>
                     </tr>
                     {expanded && (
@@ -132,7 +178,7 @@ export function AuditLogsPage() {
             </tbody>
           </table>
         </div>
-        {items.length === 0 && !loading && <div className="empty-state">Aucun événement pour ce filtre.</div>}
+        {shown.length === 0 && !loading && <div className="empty-state">Aucun événement pour ce filtre.</div>}
         {loading && (
           <div className="centered-spinner">
             <div className="spinner" />

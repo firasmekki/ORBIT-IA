@@ -8,11 +8,29 @@ import {
   adminUpdateUserAccess,
 } from '../api/endpoints'
 import { useAuth } from '../context/AuthContext'
+import { useSearchParams } from 'react-router-dom'
 import { RoleBadge } from '../components/Badges'
 import { EngineStatusPanel } from '../components/EngineStatusPanel'
+import { IconSearch, IconTrash } from '../components/Icons'
 import { WebSearchPanel } from '../components/WebSearchPanel'
 import { toolLabel } from '../lib/tools'
 import type { AdminStats, Role, UserOut } from '../types'
+
+type AdminTab = 'accounts' | 'engine' | 'web'
+const ADMIN_TABS: { id: AdminTab; label: string }[] = [
+  { id: 'accounts', label: 'Comptes' },
+  { id: 'engine', label: 'Moteur IA' },
+  { id: 'web', label: 'Recherche Web' },
+]
+
+function initialsOf(name: string): string {
+  return name
+    .split(' ')
+    .map((p) => p[0])
+    .slice(0, 2)
+    .join('')
+    .toUpperCase()
+}
 
 const ROLES: Role[] = ['DIRECTOR', 'HR', 'ACCOUNTANT', 'DEVELOPER', 'EMPLOYEE']
 const DEPARTMENTS = ['HR', 'FINANCE', 'TECH', 'GENERAL', 'EXEC']
@@ -27,6 +45,15 @@ export function AdminPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [editingUser, setEditingUser] = useState<UserOut | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [userQuery, setUserQuery] = useState('')
+  const [roleFilter, setRoleFilter] = useState('')
+  // The section is in the URL (?tab=web), so it can be linked to and survives a reload.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requested = searchParams.get('tab')
+  const tab: AdminTab = requested === 'engine' || requested === 'web' ? requested : 'accounts'
+  function changeTab(next: AdminTab) {
+    setSearchParams(next === 'accounts' ? {} : { tab: next }, { replace: true })
+  }
 
   useEffect(() => {
     loadAll()
@@ -63,52 +90,62 @@ export function AdminPage() {
     }
   }
 
-  if (loading) {
-    return (
-      <div className="centered-spinner">
-        <div className="spinner" />
-      </div>
-    )
-  }
+  const shownUsers = users.filter((u) => {
+    if (roleFilter && u.role !== roleFilter) return false
+    const q = userQuery.trim().toLowerCase()
+    return !q || `${u.full_name} ${u.username} ${u.email}`.toLowerCase().includes(q)
+  })
 
   return (
     <div className="page">
-      <div className="page-header">
-        <h1>Utilisateurs</h1>
-        <p>Page réservée au rôle Directeur — création, modification, rôles et accès personnalisés des comptes employés.</p>
+      <div className="page-header toolbar">
+        <div>
+          <h1>Utilisateurs</h1>
+          <p>Comptes employés, rôles et accès personnalisés — et la configuration des services de l'assistant.</p>
+        </div>
+        {tab === 'accounts' && (
+          <button className="btn btn-primary" onClick={() => setShowCreate((v) => !v)}>
+            {showCreate ? 'Fermer' : '+ Ajouter un employé'}
+          </button>
+        )}
       </div>
 
-      <EngineStatusPanel />
-      <WebSearchPanel />
+      <div className="tabs" role="tablist" aria-label="Sections">
+        {ADMIN_TABS.map((t) => (
+          <button key={t.id} type="button" role="tab" className="tab" aria-selected={tab === t.id} onClick={() => changeTab(t.id)}>
+            {t.label}
+          </button>
+        ))}
+      </div>
 
-      {stats && (
-        <div className="stat-grid">
-          <div className="card stat-tile">
-            <div className="stat-value">{stats.total_users}</div>
-            <div className="stat-label">Utilisateurs</div>
-          </div>
-          <div className="card stat-tile">
-            <div className="stat-value">{stats.total_documents}</div>
-            <div className="stat-label">Documents indexés</div>
-          </div>
-          <div className="card stat-tile">
-            <div className="stat-value">{stats.total_audit_events}</div>
-            <div className="stat-label">Événements journalisés</div>
-          </div>
-          <div className="card stat-tile">
-            <div className="stat-value" style={{ color: 'var(--deny)' }}>
-              {stats.total_denied_events}
-            </div>
-            <div className="stat-label">Accès refusés</div>
-          </div>
+      {tab === 'engine' && <EngineStatusPanel />}
+      {tab === 'web' && <WebSearchPanel />}
+
+      {tab === 'accounts' && (
+        <>
+      <div className="kpi-grid">
+        <div className="kpi-card">
+          <span className="kpi-label">Utilisateurs</span>
+          <div className="kpi-value">{stats ? stats.total_users : <span className="skeleton" style={{ width: 48, height: 26 }} />}</div>
+          <div className="kpi-detail">{users.filter((u) => u.is_active).length} comptes actifs</div>
         </div>
-      )}
-
-      <div className="toolbar" style={{ margin: '24px 0 10px' }}>
-        <h3>Comptes employés</h3>
-        <button className="btn btn-primary" onClick={() => setShowCreate((v) => !v)}>
-          {showCreate ? 'Fermer' : '+ Ajouter un employé'}
-        </button>
+        <div className="kpi-card">
+          <span className="kpi-label">Documents indexés</span>
+          <div className="kpi-value">{stats ? stats.total_documents : <span className="skeleton" style={{ width: 48, height: 26 }} />}</div>
+          <div className="kpi-detail">dans tous les espaces</div>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Événements journalisés</span>
+          <div className="kpi-value">{stats ? stats.total_audit_events : <span className="skeleton" style={{ width: 48, height: 26 }} />}</div>
+          <div className="kpi-detail">journal d'audit immuable</div>
+        </div>
+        <div className="kpi-card">
+          <span className="kpi-label">Accès refusés</span>
+          <div className="kpi-value" style={{ color: 'var(--deny)' }}>
+            {stats ? stats.total_denied_events : <span className="skeleton" style={{ width: 48, height: 26 }} />}
+          </div>
+          <div className="kpi-detail">tentatives hors périmètre</div>
+        </div>
       </div>
 
       {actionError && <div className="error-banner">{actionError}</div>}
@@ -123,56 +160,88 @@ export function AdminPage() {
       )}
 
       <div className="card" style={{ marginBottom: 28 }}>
+        <div className="card-toolbar">
+          <div className="doc-search">
+            <IconSearch size={15} />
+            <input
+              placeholder="Rechercher un nom, un identifiant, un email…"
+              aria-label="Rechercher un utilisateur"
+              value={userQuery}
+              onChange={(e) => setUserQuery(e.target.value)}
+            />
+          </div>
+          <select className="input doc-filter" aria-label="Rôle" value={roleFilter} onChange={(e) => setRoleFilter(e.target.value)}>
+            <option value="">Tous les rôles</option>
+            {ROLES.map((r) => (
+              <option key={r} value={r}>
+                {r}
+              </option>
+            ))}
+          </select>
+          <span className="muted-sm">
+            {shownUsers.length} / {users.length} compte(s)
+          </span>
+        </div>
+        {loading ? (
+          <div className="list-skeleton">
+            {[0, 1, 2, 3].map((i) => (
+              <span key={i} className="skeleton" style={{ height: 28 }} />
+            ))}
+          </div>
+        ) : shownUsers.length === 0 ? (
+          <div className="empty-state">Aucun compte ne correspond à cette recherche.</div>
+        ) : (
         <div className="table-wrap">
           <table className="data-table">
             <thead>
               <tr>
-                <th>Nom</th>
+                <th>Employé</th>
                 <th>Identifiant</th>
                 <th>Rôle</th>
                 <th>Accès effectif</th>
                 <th>Statut</th>
-                <th>Actions</th>
+                <th aria-label="Actions" />
               </tr>
             </thead>
             <tbody>
-              {users.map((u) => {
+              {shownUsers.map((u) => {
                 const hasOverride =
                   u.extra_departments.length > 0 || u.confidentiality_override || u.extra_tools.length > 0
                 return (
                 <tr key={u.id}>
-                  <td>{u.full_name}</td>
-                  <td className="mono">{u.username}</td>
+                  <td>
+                    <div className="user-cell">
+                      <span className="avatar avatar-sm">{initialsOf(u.full_name)}</span>
+                      <span style={{ minWidth: 0 }}>
+                        <span className="user-cell-name">{u.full_name}</span>
+                        <span className="user-cell-email">{u.email}</span>
+                      </span>
+                    </div>
+                  </td>
+                  <td className="mono" style={{ fontSize: 12.5 }}>{u.username}</td>
                   <td>
                     <RoleBadge role={u.role} />
                   </td>
                   <td>
-                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', maxWidth: 220 }}>
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', maxWidth: 240 }}>
                       {u.effective_departments.map((d) => (
-                        <span key={d} className="dept-tag">
+                        <span key={d} className="dept-chip">
                           {d}
                         </span>
                       ))}
-                      {hasOverride && (
-                        <span className="badge" style={{ background: 'var(--accent-soft)', color: 'var(--accent-strong)' }}>
-                          accès étendu
-                        </span>
-                      )}
+                      {hasOverride && <span className="pill pill-neutral">accès étendu</span>}
                     </div>
                   </td>
                   <td>
-                    <span className={u.is_active ? 'badge badge-allow' : 'badge badge-deny'}>
-                      {u.is_active ? 'Actif' : 'Désactivé'}
-                    </span>
+                    <span className={u.is_active ? 'pill pill-ok' : 'pill pill-error'}>{u.is_active ? 'Actif' : 'Désactivé'}</span>
                   </td>
                   <td>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button className="btn" style={{ padding: '4px 10px', fontSize: 12 }} onClick={() => setEditingUser(u)}>
+                    <div className="row-actions">
+                      <button className="btn btn-sm" onClick={() => setEditingUser(u)}>
                         Modifier
                       </button>
                       <button
-                        className="btn"
-                        style={{ padding: '4px 10px', fontSize: 12 }}
+                        className="btn btn-sm btn-ghost"
                         onClick={() => toggleActive(u)}
                         disabled={u.id === currentUser?.id}
                         title={u.id === currentUser?.id ? 'Vous ne pouvez pas vous désactiver vous-même' : undefined}
@@ -180,13 +249,13 @@ export function AdminPage() {
                         {u.is_active ? 'Désactiver' : 'Activer'}
                       </button>
                       <button
-                        className="btn"
-                        style={{ padding: '4px 10px', fontSize: 12, color: 'var(--deny)' }}
+                        className="btn btn-sm btn-ghost btn-icon row-danger"
+                        aria-label={`Supprimer ${u.full_name}`}
                         onClick={() => handleDelete(u)}
                         disabled={u.id === currentUser?.id}
-                        title={u.id === currentUser?.id ? 'Vous ne pouvez pas supprimer votre propre compte' : undefined}
+                        title={u.id === currentUser?.id ? 'Vous ne pouvez pas supprimer votre propre compte' : 'Supprimer'}
                       >
-                        Supprimer
+                        <IconTrash size={15} />
                       </button>
                     </div>
                   </td>
@@ -196,7 +265,10 @@ export function AdminPage() {
             </tbody>
           </table>
         </div>
+        )}
       </div>
+        </>
+      )}
 
       {editingUser && (
         <EditUserModal

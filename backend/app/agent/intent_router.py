@@ -159,16 +159,28 @@ PIPELINE_REASONS = {
 # --- 1b. the company's material ---------------------------------------------------------------------------
 
 _COMPANY_RE = re.compile(
-    r"\b(ma|mon|mes|notre|nos|cette|ce|cet|ces|le|la|les|du|des|au|aux)\s+"
+    # "l" is the elided article: "l'équipe", "l'entreprise" (_norm turns the apostrophe into a space)
+    r"\b(ma|mon|mes|notre|nos|cette|ce|cet|ces|le|la|les|l|du|des|au|aux)\s+"
     r"(consultation|consultations|document|documents|fichier|fichiers|dossier|dossiers|projet|projets|offre|offres"
     r"|cahier des charges|cctp|cctps|dao|rapport|rapports|contrat|contrats|marche|fournisseur|fournisseurs|client|clients"
     r"|devis|facture|factures|pli|plis|chantier|lot|lots|soumission|bordereau|pv|proces verbal|compte rendu|reunion"
     r"|budget|budgets|masse salariale|salaire|salaires|conges|politique|procedure|procedures|equipe|employes|entreprise"
     r"|societe|espace de travail|workspace|base de donnees)\b"
     r"|\b(budget|masse salariale|salaire|conges|resultat net|chiffre d affaires|bilan|grille salariale)\b"
+    # The company's own HR and internal rules: answered from its documents, not
+    # from general law ("dans quel délai déclarer un arrêt maladie ?").
+    r"|\b(arrets? maladie|rtt|turnover|recrutement|onboarding|nouvel arrivant|nouveaux arrivants|parrainage"
+    r"|teletravail|equipe commerciale|climat social|taux de satisfaction|serveurs? de production)\b"
     r"|\b(my|our|this|the)\s+(documents?|files?|folder|contract|report|project|tender|offer|invoice|budget|company|workspace)\b"
     r"|\b(in|from)\s+my\s+(documents?|files?)\b"
     r"|(ملف|ملفات|وثيقة|وثائق|مستند|مستندات|العقد|عقدي|تقرير|الميزانية|مشروع|المشروع|شركتنا)"
+)
+COMPANY_REASON = "question sur l'entreprise ou ses documents"
+# What makes a writing task need the company's material: it asks for a rule, a
+# figure, a summary or a document - not merely a company word in the text.
+_ASKS_COMPANY_DATA_RE = re.compile(
+    r"\b(selon|d apres|a partir d|politique|procedure|procedures|regles?|reglement|budgets?|montants?|chiffres?"
+    r"|combien|quels?|quelles?|resume|resumer|resumant|synthese|documents?|rapports?|notre|nos|contrat|grille)\b"
 )
 _FILENAME_RE = re.compile(r"\b[\w\-. ]{1,80}\.(pdf|docx?|xlsx?|xlsm|csv|pptx?|txt|md|odt|ods|png|jpe?g|webp)\b", re.I)
 
@@ -201,7 +213,7 @@ def has_document_signal(message: str, *, pending_context: dict | None = None, wo
     if is_variation_request(message) and re.search(r"\bbudget|montant|cout|salaire|chiffre\b", _norm(message)):
         return "variation d'une donnée de l'entreprise"
     if _COMPANY_RE.search(_norm(message)):
-        return "question sur l'entreprise ou ses documents"
+        return COMPANY_REASON
     return None
 
 
@@ -263,6 +275,8 @@ fichiers - la réponse est dans ses documents.
 - WEB_REQUIRED : information publique récente, évolutive ou officielle (actualité, réglementation en vigueur, prix \
 actuels) qui ne dépend pas des documents de l'entreprise.
 - HYBRID : compare ou complète des éléments de l'entreprise avec des informations publiques récentes.
+Les règles internes de l'entreprise (congés, absences, arrêts maladie, recrutement, intégration, télétravail, \
+procédures, accès) sont LOCAL_DOCUMENTS : l'entreprise a ses propres règles, même quand la loi en fixe aussi.
 En cas de doute entre GENERAL_KNOWLEDGE et LOCAL_DOCUMENTS, choisis LOCAL_DOCUMENTS.
 search_query : seulement si une recherche Web est utile, 3 à 10 mots, sans nom de personne ni donnée interne.
 Réponds uniquement avec l'objet JSON demandé."""
@@ -327,6 +341,11 @@ async def route_question(
     web_mode = web_decision.mode in (WEB, WEB_HYBRID, WEB_DISABLED)
     web_skipped = web_decision.needs_web and not web_mode
 
+    # "Rédige un message pour prévenir mon manager que je pose 3 jours de
+    # congés": a writing task that merely names a company word ("congés") and
+    # asks for no company data is a writing task, not a document question.
+    if document_reason == COMPANY_REASON and is_direct_task(core) and not _ASKS_COMPANY_DATA_RE.search(_norm(core)):
+        return Route(DIRECT_LOCAL, False, False, "rédaction, reformulation ou calcul")
     if document_reason and web_mode and (document_reason not in PIPELINE_REASONS or web_decision.explicit):
         return Route(HYBRID, True, True, f"{document_reason} + information externe", web_query)
     if document_reason:

@@ -25,7 +25,9 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app.core import turn_metrics
 from app.core.config import get_settings
+from app.agent import turn_stream
 from app.agent.model_provider import OpenAICompatibleProvider, PinnedGatewayTransport, approved_docker_gateway
 
 settings = get_settings()
@@ -113,7 +115,14 @@ def _fit_context(turns: list[dict], max_tokens: int | None = None) -> list[dict]
 # --- calls ----------------------------------------------------------------------
 
 
-async def _post_chat(payload: dict, *, return_message: bool = False) -> str | dict:
+def _on_answer_delta(text: str) -> None:
+    turn_metrics.first_token()
+    turn_stream.emit_delta(text)
+
+
+async def _post_chat(payload: dict, *, return_message: bool = False, stream: bool = False) -> str | dict:
+    """`stream`: the server streams the answer (turn_stream.answer_phase) -
+    its fragments go to the chat as they come; the result is the same."""
     payload = {
         "model": settings.llm_model_name,
         "stream": False,
@@ -123,8 +132,13 @@ async def _post_chat(payload: dict, *, return_message: bool = False) -> str | di
         "max_tokens": settings.llm_max_tokens,
         **payload,
     }
+    streamed: str | None = None
     try:
-        response = await _text_provider().chat(payload)
+        if stream:
+            status_code, streamed = await _text_provider().chat_stream(payload, _on_answer_delta)
+        else:
+            response = await _text_provider().chat(payload)
+            status_code = response.status_code
     except httpx.TimeoutException as exc:
         if isinstance(exc, httpx.ConnectTimeout):
             logger.error("LLM server unreachable at %s (connect timeout)", settings.llm_base_url)
@@ -137,16 +151,16 @@ async def _post_chat(payload: dict, *, return_message: bool = False) -> str | di
         logger.error("LLM server unreachable at %s: %s", settings.llm_base_url, type(exc).__name__)
         _remember_failure("unreachable")
         raise LLMServiceError(LLM_UNAVAILABLE_MESSAGE, "unreachable") from exc
-    if response.status_code == 503:
+    if status_code == 503:
         _remember_failure("loading")
         raise LLMServiceError(LLM_LOADING_MESSAGE, "loading")
-    if response.status_code >= 400:
+    if status_code >= 400:
         # status only: an error body may echo part of the prompt (documents)
-        logger.error("LLM server error HTTP %s", response.status_code)
+        logger.error("LLM server error HTTP %s", status_code)
         _remember_failure("server_error")
         raise LLMServiceError(LLM_ERROR_MESSAGE, "server_error")
     try:
-        message = response.json()["choices"][0]["message"]
+        message = {"role": "assistant", "content": streamed} if stream else response.json()["choices"][0]["message"]
         if return_message:
             if not isinstance(message, dict):
                 raise TypeError("message is not an object")
@@ -154,7 +168,8 @@ async def _post_chat(payload: dict, *, return_message: bool = False) -> str | di
             return message
         content = message["content"] or ""
     except (ValueError, KeyError, IndexError, TypeError) as exc:
-        logger.error("Unexpected LLM payload (HTTP %s, %d bytes)", response.status_code, len(response.content))
+        logger.error("Unexpected LLM payload (HTTP %s, %d bytes)", status_code,
+                     len(streamed or "") if stream else len(response.content))
         _remember_failure("invalid")
         raise LLMServiceError(LLM_ERROR_MESSAGE, "invalid") from exc
     _clear_failure()
@@ -165,7 +180,8 @@ async def chat_completion(messages: list[dict], tools: list[dict] | None = None,
     """Call the local model and preserve constrained function calls.
 
     `max_tokens` allows longer answers (such as full reports), with a smaller
-    prompt budget to fit the model's context window.
+    prompt budget to fit the model's context window. Inside
+    turn_stream.answer_phase() (and without tools) the answer is streamed.
     """
     payload = {"messages": to_qwen_messages(messages, max_tokens)}
     if tools:
@@ -173,7 +189,7 @@ async def chat_completion(messages: list[dict], tools: list[dict] | None = None,
         payload["tool_choice"] = "auto"
     if max_tokens:
         payload["max_tokens"] = max_tokens
-    message = await _post_chat(payload, return_message=True)
+    message = await _post_chat(payload, return_message=True, stream=not tools and turn_stream.in_answer_phase())
     if not isinstance(message, dict):
         raise LLMServiceError(LLM_ERROR_MESSAGE, "invalid")
     return {"role": "assistant", "content": (message.get("content") or "").strip(),

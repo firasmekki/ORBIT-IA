@@ -59,6 +59,8 @@ from app.agent.document_metrics import (
 )
 from app.agent.image_turn import format_vision_answer, needs_more_than_the_image, visual_context_block
 from app.agent.web_answer import load_web_config, run_web_turn, unavailable_note, web_unavailable_reason
+from app.agent import turn_stream
+from app.core import turn_metrics
 from app.core.config import get_settings
 from app.core.database import SessionLocal
 from app.agent.email_turn import run_email_turn
@@ -89,6 +91,7 @@ from app.agent.llm_client import LLM_UNAVAILABLE_MESSAGE as LLM_UNAVAILABLE_TEXT
 from app.agent.llm_client import LLMServiceError, chat_completion, complete_json
 from app.agent.llm_client import complete_email_json
 from app.agent.mcp_client import call_tool, open_mcp_session
+from app.orbit_agents.chat import current_agent_context, current_agent_notes
 from app.agent.stat_engine import calculate_series_statistics
 from app.core.security import mint_internal_token
 from app.policy.engine import (
@@ -460,16 +463,18 @@ async def run_agent_turn(
     if search_mode == "local":  # internal re-entry: documents only
         route = Route(LOCAL_DOCUMENTS, True, False, "documents uniquement")
     else:
-        route = await route_question(
-            message,
-            web_decision=web_decision,
-            complete_json=complete_json,
-            pending_context=last_reference_context,
-            workspace_index=bool(workspace_index) or client_file_content is not None or client_files is not None,
-            has_image=image_observation is not None,
-            previous_question=_previous_question(history),
-            web_auto=web_config.enabled and web_config.trigger == "auto",
-        )
+        with turn_metrics.stage("classification"):
+            route = await route_question(
+                message,
+                web_decision=web_decision,
+                complete_json=complete_json,
+                pending_context=last_reference_context,
+                workspace_index=bool(workspace_index) or client_file_content is not None or client_files is not None,
+                has_image=image_observation is not None,
+                previous_question=_previous_question(history),
+                web_auto=web_config.enabled and web_config.trigger == "auto",
+            )
+        turn_metrics.set_route(route.intent)
     logger.info("route intent=%s by=%s reason=%s", route.intent, route.decided_by, route.reason)
     if route.reply is not None:
         return AgentTurnResult(answer=route.reply, answer_mode="direct")
@@ -557,9 +562,11 @@ async def run_agent_turn(
         workspace_id=workspace_id,
         folder_scope=folder_scope,
         folder_depth=folder_depth,
+        private=True,
     )
 
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}, *history, {"role": "user", "content": llm_message}]
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}, *_agent_messages(), *history,
+                {"role": "user", "content": llm_message}]
     tool_trace: list[dict] = []
     sources_by_doc: dict[str, dict] = {}
     # What the model is actually shown this turn (ACL-filtered tool output
@@ -571,6 +578,11 @@ async def run_agent_turn(
     for past in history:
         if past.get("role") == "user":
             evidence.add_user_message(past.get("content") or "")
+    # Agent mode: the owner's validated memories shown to the model this turn
+    # back the values they contain (a personal answer), as notes WITHOUT a
+    # document id - they never become a company source and open no document.
+    for note in current_agent_notes():
+        evidence.add_user_message(note)
     # Single-slot mutable out-param, same pattern as sources_by_doc/
     # tool_trace above - _ground_with_search sets ["value"] when its
     # results can seed a follow-up ("ouvre le deuxième résultat").
@@ -588,6 +600,7 @@ async def run_agent_turn(
                 max_level=grant.max_level,
                 workspace_id=workspace_id,
                 folder_scope=[folder],
+                private=True,
             )
         )
 
@@ -707,9 +720,11 @@ async def run_agent_turn(
                 if variation is not None:
                     return variation
 
-            early_result = await _ground_with_search(
-                session, message, tool_trace, sources_by_doc, messages, reference_context_holder, evidence
-            )
+            turn_stream.emit_stage("Recherche dans vos documents…")
+            with turn_metrics.stage("document_retrieval"):
+                early_result = await _ground_with_search(
+                    session, message, tool_trace, sources_by_doc, messages, reference_context_holder, evidence
+                )
             if early_result is not None:
                 return early_result
 
@@ -722,8 +737,10 @@ async def run_agent_turn(
                 messages.append({"role": "system", "content": _comparison_instructions(message)})
 
             executed_calls: set[str] = set()
+            turn_stream.emit_stage("Rédaction de la réponse…")
             for _ in range(MAX_TOOL_ITERATIONS):
-                assistant_message = await chat_completion(messages, tools=tools_schema)
+                with turn_metrics.stage("llm_answer"):
+                    assistant_message = await chat_completion(messages, tools=tools_schema)
                 tool_calls = assistant_message.get("tool_calls") or []
 
                 if not tool_calls:
@@ -778,6 +795,22 @@ async def run_agent_turn(
                     messages.append({"role": "tool", "tool_call_id": call.get("id"), "name": name,
                                      "content": json.dumps(public_tool_result(result), ensure_ascii=False)})
 
+            # Out of tool rounds. If authorised documents were already read,
+            # answer from them (no more tools) instead of giving up - the
+            # grounding checks that answer like any other.
+            if sources_by_doc:
+                messages.append({"role": "system", "content": (
+                    "Tu as atteint le nombre maximal d'appels d'outils. Réponds maintenant à la question en "
+                    "t'appuyant UNIQUEMENT sur les résultats d'outils déjà obtenus ci-dessus, en citant les "
+                    f"documents utilisés. Si l'information n'y figure pas, écris « {NO_DATA_ANSWER} »."
+                )})
+                with turn_metrics.stage("llm_answer"):
+                    final = await chat_completion(messages)
+                answer, _ = strip_chart_code(final.get("content") or "")
+                if answer.strip():
+                    report = verify_answer(answer, evidence, sources_by_doc, question=message)
+                    return AgentTurnResult(answer=report.answer, sources=report.sources, tool_trace=tool_trace,
+                                           reference_context=reference_context_holder.get("value"))
             # No answer was composed, so no document was used.
             return AgentTurnResult(
                 answer=(
@@ -885,7 +918,11 @@ async def _ground_with_search(
             ],
         }
         excerpt_block = "\n\n".join(
-            f"- [{it['title']} | {it['department']} | {it['confidentiality']} | score {it.get('score')}] {it['excerpt']}"
+            # No retrieval score here: the model copied "score 0.666" into its
+            # answer, the grounding then removed that untraceable number with
+            # the whole line - a correct answer turned into "no data". The
+            # excerpts are already in relevance order.
+            f"- [{it['title']} | {it['department']} | {it['confidentiality']}] {it['excerpt']}"
             for it in items
         )
         messages.append(
@@ -895,12 +932,15 @@ async def _ground_with_search(
                     "Extraits de documents internes déjà filtrés selon les permissions de l'utilisateur, "
                     "pertinents pour sa question :\n\n"
                     f"{excerpt_block}\n\n"
-                    "Réponds en te basant UNIQUEMENT sur ces extraits et cite les titres des documents que tu "
-                    "utilises réellement. Chaque nombre de ta réponse doit figurer tel quel dans un extrait, "
+                    "Réponds en te basant UNIQUEMENT sur ces extraits et cite les documents que tu utilises "
+                    "réellement par leur titre exact : la première partie de l'en-tête entre crochets, sans le "
+                    "département ni le niveau. Quand tu donnes une règle, donne-la en entier avec les conditions, "
+                    "justificatifs, délais et exceptions que l'extrait y attache. "
+                    "Chaque nombre de ta réponse doit figurer tel quel dans un extrait, "
                     "avec le même intitulé et la même année. Si une donnée demandée n'y figure pas, écris "
                     f"« {NO_DATA_ANSWER} » ou « Non disponible dans les sources » - n'invente jamais de valeur. "
                     "Tu peux aussi appeler get_document, search_documents ou search_database pour approfondir "
-                    "si besoin."
+                    "si besoin." + _personal_notes_paragraph()
                 ),
             }
         )
@@ -924,11 +964,32 @@ async def _ground_with_search(
                     "l'utilisateur. Cela peut vouloir dire que l'information n'existe pas, ou qu'elle existe "
                     "mais que le rôle de l'utilisateur n'y donne pas accès. Si la question porte sur une "
                     f"donnée, réponds « {NO_DATA_ANSWER} » - ne donne aucune valeur et n'affirme pas qu'elle "
-                    "n'existe pas dans l'entreprise."
+                    "n'existe pas dans l'entreprise." + _personal_notes_paragraph()
                 ),
             }
         )
     return None
+
+
+def _personal_notes_paragraph() -> str:
+    """Agent mode only: the owner's validated notes, inside the retrieval
+    instructions the model answers from - placed anywhere else, its "only
+    these excerpts" rule hides them. A narrow exception for a question about
+    what the owner asked to remember; for anything else the instructions
+    above stand. Never a company document (no source, no access), and backed
+    in the grounding by these same notes only (run_agent_turn's evidence).
+    Not added to the restricted-match instruction, which stays absolute."""
+    notes = current_agent_notes()
+    if not notes:
+        return ""
+    listed = "\n".join(f"- {note}" for note in notes)
+    return (
+        "\n\nNotes personnelles validées par l'utilisateur - ce ne sont PAS des documents de l'entreprise :\n"
+        f"{listed}\n"
+        "Si, et seulement si, la question porte sur l'une de ces informations personnelles, réponds à partir de "
+        "la note en précisant qu'elle vient de ses notes validées. Pour toute autre question, ignore ces notes et "
+        "applique les consignes ci-dessus."
+    )
 
 
 async def _ground_with_database(
@@ -2651,6 +2712,13 @@ DIRECT_SYSTEM_PROMPT = (
 )
 
 
+def _agent_messages() -> list[dict]:
+    """In agent mode (POST /api/chat with agent=true): the owner's context as a
+    system message of data (app/orbit_agents/chat.py) - never a right."""
+    context = current_agent_context()
+    return [{"role": "system", "content": context}] if context else []
+
+
 async def _answer_from_model(route: Route, history: list[dict], message: str, *, web_note: str | None = None) -> AgentTurnResult:
     """DIRECT_LOCAL / GENERAL_KNOWLEDGE: the local model alone - no document,
     no web, no financial table. Model down: a plain message, nothing else."""
@@ -2658,11 +2726,13 @@ async def _answer_from_model(route: Route, history: list[dict], message: str, *,
     system = GENERAL_SYSTEM_PROMPT if general else DIRECT_SYSTEM_PROMPT
     if web_note:
         system += " La recherche Web n'a pas été effectuée : précise que les informations récentes ne sont pas vérifiées."
+    turn_stream.emit_stage("Rédaction de la réponse…")
     try:
-        reply = await chat_completion(
-            [{"role": "system", "content": system}, *history[-6:], {"role": "user", "content": message}],
-            max_tokens=1400,
-        )
+        with turn_stream.answer_phase(), turn_metrics.stage("llm_answer"):
+            reply = await chat_completion(
+                [{"role": "system", "content": system}, *_agent_messages(), *history[-6:], {"role": "user", "content": message}],
+                max_tokens=1400,
+            )
     except LLMServiceError as exc:
         return _llm_unavailable_result(exc, [])
     answer = (reply.get("content") or "").strip() or "Je n'ai pas pu formuler de réponse."

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { assessChart, formatKpiValue, groupSources } from '../src/lib/chartContract.ts'
-import { CHAT_INPUT_PLACEHOLDER, WELCOME_TEXT, WELCOME_TITLE } from '../src/lib/chatWelcome.ts'
+import { CHAT_INPUT_PLACEHOLDER, WELCOME_TEXT, WELCOME_TITLE, conversationStarters } from '../src/lib/chatWelcome.ts'
 
 const source = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
 
@@ -61,18 +61,31 @@ test('a single value is a value card; ChartBlock draws no chart for it', () => {
   assert.match(block, /assessment.kind === 'kpi'/)
 })
 
-test('the welcome screen shows the title and one sentence, without example questions', () => {
+test('the welcome screen shows the title, one sentence and generic starters - never example data', () => {
   assert.equal(WELCOME_TITLE, "Posez une question à l'assistant")
   assert.equal(WELCOME_TEXT, 'Interrogez vos documents et vos données pour obtenir des réponses sourcées.')
   assert.equal(CHAT_INPUT_PLACEHOLDER, 'Écrivez votre question…')
   const welcome = source('../src/components/ChatWelcome.tsx')
   assert.equal((welcome.match(/<p>/g) ?? []).length, 1)
   assert.equal((welcome.match(/<h3>/g) ?? []).length, 1)
-  assert.ok(!/<button|suggestion|\.map\(/.test(welcome))
+  // A starter only fills the composer: the user completes and sends it.
+  assert.match(welcome, /onClick=\{\(\) => onPick\(starter\.prompt\)\}/)
   const page = source('../src/pages/ChatPage.tsx')
   assert.ok(!/SUGGESTIONS|suggestion-chip|masse salariale 2025|plan stratégique 2026/.test(page))
-  assert.ok(page.includes('{messages.length === 0 && <ChatWelcome />}'))
+  assert.ok(page.includes('{messages.length === 0 && <ChatWelcome onPick={pickStarter} />}'))
   assert.ok(page.includes('placeholder={CHAT_INPUT_PLACEHOLDER}'))
+  assert.ok(!/function pickStarter[\s\S]{0,200}send\(/.test(page), 'a starter is never sent on its own')
+})
+
+test('starters follow the role and never name a document, a client or a figure', () => {
+  const employee = conversationStarters(['search_documents', 'get_document'])
+  const accountant = conversationStarters(['search_documents', 'get_document', 'search_database'])
+  assert.ok(employee.length >= 2 && employee.length <= 4 && accountant.length <= 4)
+  assert.ok(!employee.some((s) => /évolution de$/.test(s.prompt)), 'no data analysis without search_database')
+  assert.ok(accountant.some((s) => /évolution de$/.test(s.prompt)))
+  for (const starter of [...employee, ...accountant]) {
+    assert.ok(!/\d{4}|budget|salaire|masse salariale|client|\.pdf|\.xlsx/i.test(starter.prompt), starter.prompt)
+  }
 })
 
 test('a value without a verifiable source is refused before drawing', () => {

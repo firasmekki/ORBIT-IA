@@ -7,20 +7,26 @@
 At most ONE call to the provider per turn (no automatic retry: a paid API is
 never hammered), a per-hour cap for the whole server, an in-memory cache
 (config.cache_ttl_seconds), then up to config.fetch_pages result pages read
-by fetcher.fetch_page. Each search is audited (WEB_SEARCH: provider, the
-query actually sent outside, result count, status) - never a key.
+by fetcher.fetch_page - concurrently, and from the same cache when a page
+was read less than cache_ttl_seconds ago (its accessed_at stays the time it
+was really read). Each search is audited (WEB_SEARCH: provider, the query
+actually sent outside, result count, status) - never a key.
 """
 
+import contextvars
 import logging
 import re
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from sqlalchemy.orm import Session
 
+from app.agent import turn_stream
+from app.core import turn_metrics
 from app.core.audit_logger import log_event
 from app.models.user import User
 from app.websearch.config import WebSearchConfig, make_provider
@@ -32,6 +38,8 @@ logger = logging.getLogger("orbitia.websearch")
 
 _lock = threading.Lock()
 _cache: dict[tuple, tuple[float, list[WebResult]]] = {}
+# url -> (monotonic time read, page): only pages really read are kept.
+_page_cache: dict[str, tuple[float, FetchedPage]] = {}
 _recent_calls: deque[float] = deque()
 _last_status: dict = {}
 MAX_CACHE_ENTRIES = 200
@@ -79,7 +87,9 @@ def rank_results(results: list[WebResult], query: str, *, primary_source_priorit
 
 
 def targeted_query(query: str) -> str | None:
-    if re.search(r"\b(standard|norme|normes|regulation|reglementation|law|loi|decret)\b", normalize(query or "")):
+    # "ISO 9001", "IEC 61439", "NF C 15-100": a standard even when the word is not written.
+    if re.search(r"\b(standard|norme|normes|regulation|reglementation|law|loi|decret|iso|iec|cei|ieee|nf)\b",
+                 normalize(query or "")):
         suffix = "official publisher committee published current edition status"
     else:
         suffix = "official source publisher current version release date status"
@@ -158,7 +168,41 @@ def _under_hourly_cap(config: WebSearchConfig) -> bool:
 def clear_cache() -> None:
     with _lock:
         _cache.clear()
+        _page_cache.clear()
         _recent_calls.clear()
+
+
+def _read_page(url: str, config: WebSearchConfig, *, use_cache: bool) -> FetchedPage:
+    """One result page: from the cache if it was read recently, else fetched."""
+    if use_cache and config.cache_ttl_seconds > 0:
+        with _lock:
+            hit = _page_cache.get(url)
+        fresh = bool(hit and time.monotonic() - hit[0] < config.cache_ttl_seconds)
+        turn_metrics.cache_lookup(fresh)
+        if fresh:
+            return hit[1]
+    turn_metrics.count("external_requests")
+    page = fetch_page(
+        url, timeout_seconds=config.timeout_seconds, max_bytes=config.fetch_max_bytes,
+        transport=fetch_transport, **({"resolve": fetch_resolver} if fetch_resolver else {}),
+    )
+    if use_cache and config.cache_ttl_seconds > 0 and page.status == "fetched":
+        with _lock:
+            if len(_page_cache) >= MAX_CACHE_ENTRIES:
+                _page_cache.pop(next(iter(_page_cache)))
+            _page_cache[url] = (time.monotonic(), page)
+    return page
+
+
+def _read_pages(urls: list[str], config: WebSearchConfig, *, use_cache: bool) -> list[FetchedPage]:
+    """Several pages at once - each read is bounded by config.timeout_seconds,
+    so a batch takes as long as its slowest page, not the sum of them."""
+    if len(urls) <= 1:
+        return [_read_page(url, config, use_cache=use_cache) for url in urls]
+    with ThreadPoolExecutor(max_workers=len(urls), thread_name_prefix="web-fetch") as pool:
+        futures = [pool.submit(contextvars.copy_context().run, _read_page, url, config, use_cache=use_cache)
+                   for url in urls]
+        return [future.result() for future in futures]
 
 
 def run_web_search(
@@ -180,16 +224,21 @@ def run_web_search(
     key = (config.provider, " ".join(query.lower().split()), config.language, config.country, config.max_results)
     with _lock:
         hit = _cache.get(key)
-    if hit and not test and time.monotonic() - hit[0] < config.cache_ttl_seconds:
+    search_cached = bool(hit and not test and time.monotonic() - hit[0] < config.cache_ttl_seconds)
+    if not test:
+        turn_metrics.cache_lookup(search_cached)
+    if search_cached:
         outcome.results, outcome.cached = list(hit[1]), True
     elif not test and not _under_hourly_cap(config):
         outcome.status, outcome.error_kind = "rate_limited", "quota"
         outcome.error = f"Limite locale atteinte ({config.max_per_hour} recherches Web par heure) : aucune recherche lancée."
     else:
         started = time.monotonic()
+        turn_metrics.count("external_requests")
         try:
-            outcome.results = provider.search(query, max_results=config.max_results, language=config.language,
-                                              country=config.country)
+            with turn_metrics.stage("web_search"):
+                outcome.results = provider.search(query, max_results=config.max_results, language=config.language,
+                                                  country=config.country)
             outcome.unresponsive_engines = list(getattr(provider, "unresponsive_engines", []))
         except WebSearchError as exc:
             outcome.status, outcome.error_kind, outcome.error = "error", exc.kind, exc.message
@@ -211,17 +260,22 @@ def run_web_search(
         primary_urls = {r.url for r in outcome.results if _is_primary_candidate(r, entities or set())}
 
         def read_candidates(candidates: list[WebResult]) -> None:
+            """In order, until fetch_pages pages are read: as many pages at
+            once as are still missing, then the next ones for any that failed -
+            the same pages the one-by-one reading would have read."""
             nonlocal successful_pages
-            for result in candidates:
-                if successful_pages >= config.fetch_pages or result.url in outcome.pages:
-                    continue
-                outcome.pages[result.url] = fetch_page(
-                    result.url, timeout_seconds=config.timeout_seconds, max_bytes=config.fetch_max_bytes,
-                    transport=fetch_transport, **({"resolve": fetch_resolver} if fetch_resolver else {}),
-                )
-                if outcome.pages[result.url].status == "fetched":
-                    successful_pages += 1
+            pending = list(dict.fromkeys(r.url for r in candidates if r.url not in outcome.pages))
+            while pending and successful_pages < config.fetch_pages:
+                wanted = config.fetch_pages - successful_pages
+                batch, pending = pending[:wanted], pending[wanted:]
+                with turn_metrics.stage("web_extraction"):
+                    pages = _read_pages(batch, config, use_cache=not test)
+                for url, page in zip(batch, pages):
+                    outcome.pages[url] = page
+                    if page.status == "fetched":
+                        successful_pages += 1
 
+        turn_stream.emit_stage("Lecture des sources…")
         # Try topic-owned / authoritative candidates first. If the publisher
         # blocks crawling or no such result appeared, use one budgeted targeted
         # query before spending the page-read limit on secondary coverage.
@@ -233,13 +287,17 @@ def run_web_search(
             with _lock:
                 followup_hit = _cache.get(followup_key) if followup else None
             followup_cached = bool(followup_hit and time.monotonic() - followup_hit[0] < config.cache_ttl_seconds)
+            if followup and not test:
+                turn_metrics.cache_lookup(followup_cached)
             if followup and (followup_cached or _under_hourly_cap(config)):
                 try:
                     if followup_cached:
                         extra = list(followup_hit[1])
                     else:
-                        extra = provider.search(followup, max_results=config.max_results, language=config.language,
-                                                country=config.country)
+                        turn_metrics.count("external_requests")
+                        with turn_metrics.stage("web_search"):
+                            extra = provider.search(followup, max_results=config.max_results,
+                                                    language=config.language, country=config.country)
                         if config.cache_ttl_seconds > 0 and not test:
                             with _lock:
                                 _cache[followup_key] = (time.monotonic(), list(extra))

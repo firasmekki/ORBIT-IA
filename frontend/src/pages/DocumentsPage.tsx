@@ -19,8 +19,17 @@ import {
 import { ApiError } from '../api/client'
 import { useAuth } from '../context/AuthContext'
 import { ConfidentialityBadge } from '../components/Badges'
-import { IconDocument, IconSearch } from '../components/Icons'
+import { IconClose, IconDocument, IconDownload, IconGrid, IconList, IconSearch } from '../components/Icons'
+import { countByStatus, fileExtension, fileKind, statusGroup, type StatusGroup } from '../lib/documentStatus'
 import type { DocumentDetail, DocumentSummary, UserOut, WorkspaceFolders } from '../types'
+
+const VIEW_KEY = 'orbitia_documents_view'
+const STATUS_FILTERS: { value: '' | StatusGroup; label: string }[] = [
+  { value: '', label: 'Tous' },
+  { value: 'indexed', label: 'Indexés' },
+  { value: 'processing', label: 'En cours' },
+  { value: 'failed', label: 'En échec' },
+]
 
 const DEPARTMENTS = ['HR', 'FINANCE', 'TECH', 'GENERAL', 'EXEC']
 const LEVELS = ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'SECRET']
@@ -93,7 +102,24 @@ export function DocumentsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query])
 
-  const filteredDocuments = useMemo(() => {
+  const [statusFilter, setStatusFilter] = useState<'' | StatusGroup>('')
+  const [view, setView] = useState<'list' | 'grid'>(() => {
+    try {
+      return localStorage.getItem(VIEW_KEY) === 'grid' ? 'grid' : 'list'
+    } catch {
+      return 'list'
+    }
+  })
+  function changeView(next: 'list' | 'grid') {
+    setView(next)
+    try {
+      localStorage.setItem(VIEW_KEY, next)
+    } catch {
+      // a per-browser preference only
+    }
+  }
+
+  const scopedDocuments = useMemo(() => {
     return documents.filter((d) => {
       if (query && !`${d.title} ${d.relative_path ?? ''}`.toLowerCase().includes(query.toLowerCase())) return false
       if (deptFilter && d.department !== deptFilter) return false
@@ -104,6 +130,12 @@ export function DocumentsPage() {
       return true
     })
   }, [documents, query, deptFilter, levelFilter, folderFilter, includeSubfolders])
+  const statusCounts = useMemo(() => countByStatus(scopedDocuments), [scopedDocuments])
+  const filteredDocuments = useMemo(
+    () => (statusFilter ? scopedDocuments.filter((d) => statusGroup(d.status) === statusFilter) : scopedDocuments),
+    [scopedDocuments, statusFilter],
+  )
+  const filtersActive = Boolean(query || deptFilter || levelFilter || statusFilter)
 
   // While some documents are still being read or embedded, refresh their progress.
   const indexing = documents.some((d) => ['queued', 'extracting', 'indexing'].includes(d.status))
@@ -227,12 +259,14 @@ export function DocumentsPage() {
       <div className="page-header toolbar">
         <div>
           <h1>Documents</h1>
-          <p>
-            Cette liste est déjà filtrée côté serveur : elle ne contient que les documents de l'espace de travail
-            sélectionné que votre rôle («{user?.role}») est autorisé à consulter.
+          <p title={`Liste filtrée côté serveur pour le rôle « ${user?.role} »`}>
+            Les documents de l'espace de travail que votre rôle est autorisé à consulter — le filtrage est appliqué par
+            le serveur.
           </p>
+        </div>
+        <div className="toolbar-actions">
           <label className="workspace-select">
-            📁 Workspace :
+            <span className="sr-only">Espace de travail</span>
             <select className="input" value={workspaceId ?? ''} onChange={(e) => selectWorkspace(e.target.value)}>
               {workspaces.map((w) => (
                 <option key={w.id} value={w.id}>
@@ -242,27 +276,34 @@ export function DocumentsPage() {
               ))}
             </select>
           </label>
-          {folderName && (
-            <p className="workspace-hint" style={{ marginTop: 6 }}>
-              {needsPermission ? (
-                <button type="button" className="btn btn-primary" style={{ padding: '3px 10px', fontSize: 12 }} onClick={reauthorizeFolder}>
-                  🔓 Réactiver la synchronisation de « {folderName} »
-                </button>
-              ) : syncState === 'syncing' ? (
-                <>🟡 Synchronisation du dossier « {folderName} »…</>
-              ) : (
-                <>
-                  🟢 Dossier « {folderName} » synchronisé automatiquement (nouveaux fichiers et sous-dossiers inclus)
-                  {lastSyncAt && <> — dernière synchronisation : {lastSyncAt.toLocaleTimeString('fr-FR')}</>}
-                </>
-              )}
-            </p>
+          <button className={`btn ${showCreate ? '' : 'btn-primary'}`} onClick={() => setShowCreate((v) => !v)}>
+            {showCreate ? (
+              <>
+                <IconClose size={15} /> Fermer
+              </>
+            ) : (
+              '+ Ajouter des documents'
+            )}
+          </button>
+        </div>
+      </div>
+
+      {folderName && (
+        <div className="doc-sync-line">
+          {needsPermission ? (
+            <button type="button" className="btn btn-primary btn-sm" onClick={reauthorizeFolder}>
+              Réactiver la synchronisation de « {folderName} »
+            </button>
+          ) : syncState === 'syncing' ? (
+            <span className="status status-warn">Synchronisation du dossier « {folderName} »…</span>
+          ) : (
+            <span className="status status-ok">
+              Dossier « {folderName} » synchronisé automatiquement (nouveaux fichiers et sous-dossiers inclus)
+              {lastSyncAt && <> — dernière synchronisation : {lastSyncAt.toLocaleTimeString('fr-FR')}</>}
+            </span>
           )}
         </div>
-        <button className="btn" onClick={() => setShowCreate((v) => !v)}>
-          {showCreate ? 'Fermer' : '+ Ajouter un document'}
-        </button>
-      </div>
+      )}
 
       {watchStatus?.enabled && (
         <div className="hint-banner" style={{ marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -285,29 +326,7 @@ export function DocumentsPage() {
         />
       )}
 
-      <div className="filter-bar">
-        <div className="topbar-search" style={{ margin: 0, maxWidth: 320 }}>
-          <IconSearch size={15} />
-          <input placeholder="Filtrer par titre…" value={query} onChange={(e) => setQuery(e.target.value)} />
-        </div>
-        <select className="input" style={{ width: 160 }} value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
-          <option value="">Tous les départements</option>
-          {DEPARTMENTS.map((d) => (
-            <option key={d} value={d}>
-              {d}
-            </option>
-          ))}
-        </select>
-        <select className="input" style={{ width: 180 }} value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}>
-          <option value="">Toute confidentialité</option>
-          {LEVELS.map((l) => (
-            <option key={l} value={l}>
-              {l}
-            </option>
-          ))}
-        </select>
-      </div>
-
+      <div className="doc-layout">
       {workspaceId && (
         <FoldersPanel
           workspaceId={workspaceId}
@@ -320,10 +339,78 @@ export function DocumentsPage() {
         />
       )}
 
-      <div className="card" style={{ marginBottom: 24 }}>
+      <div className="card doc-list-card">
+        <div className="doc-toolbar">
+          <div className="doc-search">
+            <IconSearch size={15} />
+            <input
+              placeholder="Filtrer par titre ou chemin…"
+              aria-label="Filtrer les documents"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <select className="input doc-filter" aria-label="Département" value={deptFilter} onChange={(e) => setDeptFilter(e.target.value)}>
+            <option value="">Tous les départements</option>
+            {DEPARTMENTS.map((d) => (
+              <option key={d} value={d}>
+                {d}
+              </option>
+            ))}
+          </select>
+          <select className="input doc-filter" aria-label="Confidentialité" value={levelFilter} onChange={(e) => setLevelFilter(e.target.value)}>
+            <option value="">Toute confidentialité</option>
+            {LEVELS.map((l) => (
+              <option key={l} value={l}>
+                {l}
+              </option>
+            ))}
+          </select>
+          {filtersActive && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                setQuery('')
+                setDeptFilter('')
+                setLevelFilter('')
+                setStatusFilter('')
+              }}
+            >
+              Réinitialiser
+            </button>
+          )}
+          <div className="segmented doc-view-toggle" role="group" aria-label="Affichage">
+            <button type="button" aria-pressed={view === 'list'} onClick={() => changeView('list')} aria-label="Vue liste">
+              <IconList size={15} />
+            </button>
+            <button type="button" aria-pressed={view === 'grid'} onClick={() => changeView('grid')} aria-label="Vue grille">
+              <IconGrid size={15} />
+            </button>
+          </div>
+        </div>
+        <div className="doc-status-tabs" role="tablist" aria-label="État d'indexation">
+          {STATUS_FILTERS.map((f) => (
+            <button
+              key={f.value || 'all'}
+              type="button"
+              role="tab"
+              aria-selected={statusFilter === f.value}
+              className={`doc-status-tab${f.value ? ` doc-status-${f.value}` : ''}`}
+              onClick={() => setStatusFilter(f.value)}
+            >
+              {f.label}
+              <span className="doc-status-count">
+                {f.value ? statusCounts[f.value] : scopedDocuments.length}
+              </span>
+            </button>
+          ))}
+        </div>
         {loading ? (
-          <div className="centered-spinner">
-            <div className="spinner" />
+          <div className="list-skeleton">
+            {[0, 1, 2, 3, 4].map((i) => (
+              <span key={i} className="skeleton" style={{ height: 22 }} />
+            ))}
           </div>
         ) : documents.length === 0 ? (
           <div className="empty-state">
@@ -332,6 +419,28 @@ export function DocumentsPage() {
           </div>
         ) : filteredDocuments.length === 0 ? (
           <div className="empty-state">Aucun document ne correspond à ces filtres.</div>
+        ) : view === 'grid' ? (
+          <div className="doc-grid">
+            {filteredDocuments.map((doc) => (
+              <button key={doc.id} type="button" className="doc-card" onClick={() => openDocument(doc.id)}>
+                <span className={`file-tile file-${fileKind(doc.source_filename ?? doc.title)}`}>
+                  {fileExtension(doc.source_filename ?? doc.title).slice(0, 4)}
+                </span>
+                <span className="doc-card-title">{doc.title}</span>
+                {doc.relative_path && doc.relative_path !== doc.title && (
+                  <span className="doc-card-path">{doc.relative_path}</span>
+                )}
+                <span className="doc-card-meta">
+                  <ConfidentialityBadge level={doc.confidentiality} />
+                  <span className="dept-tag">{doc.department}</span>
+                </span>
+                <span className="doc-card-foot">
+                  <IndexStatus status={doc.status} progress={doc.index_progress} />
+                  <span>{new Date(doc.created_at).toLocaleDateString('fr-FR')}</span>
+                </span>
+              </button>
+            ))}
+          </div>
         ) : (
           <div className="table-wrap">
             <table className="data-table">
@@ -341,24 +450,31 @@ export function DocumentsPage() {
                   <th>Département</th>
                   <th>Confidentialité</th>
                   <th>Indexation</th>
-                  <th>Ajouté par</th>
-                  <th>Ajouté le</th>
+                  <th>Ajout</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredDocuments.map((doc) => (
-                  <tr key={doc.id} className="row-clickable" onClick={() => openDocument(doc.id)}>
+                  <tr
+                    key={doc.id}
+                    className="row-clickable"
+                    tabIndex={0}
+                    onClick={() => openDocument(doc.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') openDocument(doc.id)
+                    }}
+                  >
                     <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                        {doc.source_filename && (
-                          <span className="file-type-tag">{fileExt(doc.source_filename)}</span>
-                        )}
-                        <span>
-                          {doc.title}
+                      <div className="doc-title-cell">
+                        <span className={`file-tile file-tile-sm file-${fileKind(doc.source_filename ?? doc.title)}`}>
+                          {fileExtension(doc.source_filename ?? doc.title).slice(0, 4)}
+                        </span>
+                        <span style={{ minWidth: 0 }}>
+                          <span className="doc-title">{doc.title}</span>
                           {doc.relative_path && doc.relative_path !== doc.title && (
-                            <span className="doc-path"> — {workspace?.name}/{doc.relative_path}</span>
+                            <span className="doc-path">{workspace?.name}/{doc.relative_path}</span>
                           )}
-                          {doc.subject_name && <span className="personal-tag">👤 {doc.subject_name}</span>}
+                          {doc.subject_name && <span className="personal-tag">Personnel · {doc.subject_name}</span>}
                         </span>
                       </div>
                     </td>
@@ -371,12 +487,22 @@ export function DocumentsPage() {
                     <td>
                       <IndexStatus status={doc.status} progress={doc.index_progress} />
                     </td>
-                    <td>
-                      {doc.added_by_name ?? '—'}
-                      {doc.origin === 'sync' && <div className="doc-origin">dossier synchronisé</div>}
-                      {doc.origin === 'upload' && <div className="doc-origin">déposé depuis l'application</div>}
+                    <td
+                      className="doc-added"
+                      title={
+                        doc.origin === 'sync'
+                          ? 'Dossier synchronisé'
+                          : doc.origin === 'upload'
+                            ? "Déposé depuis l'application"
+                            : undefined
+                      }
+                    >
+                      <span className="doc-added-date">{new Date(doc.created_at).toLocaleDateString('fr-FR')}</span>
+                      <span className="doc-origin">
+                        {doc.added_by_name ?? '—'}
+                        {doc.origin === 'sync' ? ' · synchronisé' : doc.origin === 'upload' ? ' · déposé' : ''}
+                      </span>
                     </td>
-                    <td>{new Date(doc.created_at).toLocaleDateString('fr-FR')}</td>
                   </tr>
                 ))}
               </tbody>
@@ -384,10 +510,11 @@ export function DocumentsPage() {
           </div>
         )}
       </div>
+      </div>
 
-      <div className="card card-pad">
+      <div className="card card-pad doc-probe">
         <h3 style={{ marginBottom: 6 }}>Tester un accès direct par identifiant</h3>
-        <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 12 }}>
+        <p style={{ color: 'var(--text-muted)', fontSize: 13, marginBottom: 12, marginTop: 0 }}>
           Même en connaissant l'identifiant exact d'un document, l'API refuse la lecture si votre rôle n'y a pas
           droit — la protection ne dépend pas de ce que montre l'interface.
         </p>
@@ -431,19 +558,24 @@ export function DocumentsPage() {
                   </div>
                 )}
               </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 {selected && !editing && (
-                  <button className="btn" style={{ padding: '5px 12px', fontSize: 12 }} onClick={startEdit}>
+                  <button className="btn btn-sm" onClick={startEdit}>
                     Modifier
                   </button>
                 )}
                 {selected?.source_filename && !editing && (
-                  <button className="btn" style={{ padding: '5px 12px', fontSize: 12 }} onClick={handleDownload} disabled={downloading}>
-                    {downloading ? 'Téléchargement…' : 'Télécharger le fichier'}
+                  <button className="btn btn-sm" onClick={handleDownload} disabled={downloading}>
+                    <IconDownload size={14} />
+                    {downloading ? 'Téléchargement…' : 'Télécharger'}
                   </button>
                 )}
-                <button className="modal-close" onClick={() => { setSelected(null); setModalError(null); setEditing(false) }}>
-                  ✕
+                <button
+                  className="modal-close"
+                  aria-label="Fermer"
+                  onClick={() => { setSelected(null); setModalError(null); setEditing(false) }}
+                >
+                  <IconClose size={16} />
                 </button>
               </div>
             </div>
@@ -552,26 +684,29 @@ export function DocumentsPage() {
 }
 
 function IndexStatus({ status, progress }: { status: string; progress: number | null }) {
-  if (status === 'indexed') return <span className="index-status index-ok">✓ Indexé</span>
+  if (status === 'indexed') return <span className="pill pill-ok">Indexé</span>
   if (status === 'indexing')
     return (
-      <span className="index-status index-pending" title="Déjà lisible et trouvable par recherche exacte ; recherche par le sens en cours de préparation.">
-        ⟳ Indexation {progress ?? 0} %
+      <span className="pill pill-pending index-progress" title="Déjà lisible et trouvable par recherche exacte ; recherche par le sens en cours de préparation.">
+        Indexation {progress ?? 0} %
+        <span className="index-bar" aria-hidden="true">
+          <span style={{ width: `${Math.max(4, Math.min(100, progress ?? 0))}%` }} />
+        </span>
       </span>
     )
   if (status === 'queued' || status === 'extracting')
     return (
-      <span className="index-status index-pending" title="Fichier copié dans ORBIT ; lecture du contenu (texte, OCR) en arrière-plan.">
-        ⟳ {status === 'queued' ? 'En attente de lecture' : 'Lecture en cours'}
+      <span className="pill pill-pending" title="Fichier copié dans ORBIT ; lecture du contenu (texte, OCR) en arrière-plan.">
+        {status === 'queued' ? 'En attente de lecture' : 'Lecture en cours'}
       </span>
     )
   if (status === 'failed')
     return (
-      <span className="index-status index-error" title="Aucun texte n'a pu être extrait de ce fichier, même par OCR.">
-        ✗ Illisible
+      <span className="pill pill-error" title="Aucun texte n'a pu être extrait de ce fichier, même par OCR.">
+        Illisible
       </span>
     )
-  return <span className="index-status index-error">✗ Erreur</span>
+  return <span className="pill pill-error">Erreur</span>
 }
 
 function fileExt(filename: string): string {

@@ -387,7 +387,13 @@ _ORDINAL_WORDS = {
     "quatrième": 4, "quatrieme": 4, "4e": 4, "4eme": 4, "4ème": 4,
     "cinquième": 5, "cinquieme": 5, "5e": 5, "5eme": 5, "5ème": 5,
 }
-_ORDINAL_ALT = "|".join(sorted(_ORDINAL_WORDS, key=len, reverse=True))
+# "la deuxième semaine", "le premier trimestre", "la troisième étape": a
+# period or a step of something, never "the 2nd item of the previous list".
+_NOT_A_CHOICE = (
+    r"(?!\s+(?:semaines?|jours?|mois|trimestres?|semestres?|annees?|années?|ans?|heures?|quinzaines?"
+    r"|etapes?|étapes?|phases?|entretiens?|tours?|vagues?)\b)"
+)
+_ORDINAL_ALT = "(?:" + "|".join(sorted(_ORDINAL_WORDS, key=len, reverse=True)) + ")" + _NOT_A_CHOICE
 _ARTICLES = r"le|la|du|des|au|un|une"
 _NTH_CHOICE_RE = re.compile(rf"\b(?:{_ARTICLES})\s+({_ORDINAL_ALT})\b", re.IGNORECASE)
 # High-confidence version: the ordinal is directly followed by a noun that

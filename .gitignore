@@ -42,3 +42,6 @@ Thumbs.db
 # Local hand-made backups of scripts/config (e.g. start-orbit-ai.ps1.bak-20261009)
 *.bak
 *.bak-*
+
+# Real evaluation questions may quote company documents
+evals/agent-quality/questions.real.json

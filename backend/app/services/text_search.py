@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.core.alert_service import create_alert, security_event_key
 from app.core.audit_logger import log_event
+from app.mcp.context import PRIVATE_OMITTED, is_private_call
 from app.models.document import Document, DocumentPage
 from app.models.user import User
 from app.policy.engine import document_scope, outside_document_scope, retrieval_scope
@@ -146,7 +147,8 @@ def search_document_text(
         decision="ALLOW",
         reason="ok",
         extra={
-            "query": query,
+            # the searched term is the user's private text (see app/mcp/server.py::_audit)
+            "query": PRIVATE_OMITTED if is_private_call() else query,
             "case_sensitive": case_sensitive,
             "whole_word": whole_word,
             "count_only": count_only,
@@ -190,7 +192,7 @@ def _alert_out_of_scope(user: User, grant: Grant, query: str, hint: dict) -> Non
         role=user.role,
         title=f"Recherche hors périmètre dans l'assistant IA ({user.full_name})",
         description=(
-            f"Terme recherché : « {query} »\n"
+            f"Terme recherché : « {PRIVATE_OMITTED if is_private_call() else query} »\n"
             f"Présent uniquement dans des documents hors du périmètre du rôle {grant.role} "
             f"({hint['department']}/{hint['confidentiality']}). "
             "Aucun contenu n'a été transmis à l'utilisateur ni au modèle."
