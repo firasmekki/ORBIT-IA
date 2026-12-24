@@ -88,3 +88,80 @@ def test_an_ordinal_period_or_step_is_not_a_reference_to_a_previous_list(message
 def test_real_follow_ups_still_pick_an_item(message, nth):
     request = detect_section_request(message)
     assert request is not None and request.nth_choice == nth
+
+
+# --- P2: the four-round limit and source labels copied by the model ------------------------------------
+
+async def test_out_of_tool_rounds_the_model_answers_from_what_it_already_read(monkeypatch):
+    """« Analyse ce document de test… »: the model used its four rounds on
+    invalid calls although the search had found the right excerpt; the turn
+    now ends with an answer from those excerpts instead of giving up."""
+    calls = iter(range(100))
+
+    @asynccontextmanager
+    async def session(token):
+        yield object()
+
+    async def call_tool(_session, name, arguments):
+        if name == "search_documents":
+            return {"results": [{"document_id": "doc-conges", "title": "Politique de congés", "department": "GENERAL",
+                                 "confidentiality": "INTERNAL", "score": 0.7, "page": None, "section": None,
+                                 "excerpt": POLICY}]}
+        return {"error": {"code": "NOT_FOUND", "message": "section introuvable"}}
+
+    finals = []
+
+    async def llm(messages, tools=None):
+        if tools:  # always one more (invalid) tool call while tools are offered
+            n = next(calls)
+            return {"content": None, "tool_calls": [{"id": f"c{n}", "type": "function", "function": {
+                "name": "get_document_section", "arguments": {"document_id": "doc-conges", "section": f"Partie {n}"}}}]}
+        finals.append(messages[-1]["content"])
+        return {"content": "Le report de congés non pris est limité à 5 jours vers l'année suivante, sauf accord "
+                           "exceptionnel du service RH (Politique de congés).", "tool_calls": None}
+
+    monkeypatch.setattr(orchestrator, "open_mcp_session", session)
+    monkeypatch.setattr(orchestrator, "mint_internal_token", lambda **kwargs: "t")
+    monkeypatch.setattr(orchestrator, "call_tool", call_tool)
+    monkeypatch.setattr(orchestrator, "chat_completion", llm)
+    result = await orchestrator.run_agent_turn(user_id="u1", grant=_hr_grant(), history=[],
+                                               message="Analyse ce document de test et résume les règles de report.")
+    assert "5 jours" in result.answer and not result.degraded
+    assert "trop d'étapes" not in result.answer
+    assert len(finals) == 1 and "nombre maximal d'appels d'outils" in finals[0]
+    assert [s.get("title") for s in result.sources] == ["Politique de congés"]
+
+
+def test_a_number_in_a_copied_source_label_is_not_a_claim_but_one_elsewhere_still_is():
+    from app.agent.grounding import Evidence, verify_answer
+    evidence = Evidence()
+    evidence.add(POLICY, document_id="doc-conges", title="Politique de congés")
+    kept = verify_answer("Selon [Politique de congés | GENERAL | INTERNAL | score 0.666], le report est limité à 5 jours.",
+                         evidence, {}, question="report des congés")
+    assert "limité à 5 jours" in kept.answer and kept.unsupported == []
+    # an invented figure outside such a label is still removed
+    invented = verify_answer("Le report est limité à 5 jours. Le budget formation est de 999 000 euros.",
+                             evidence, {}, question="report des congés")
+    assert "999 000" not in invented.answer and "limité à 5 jours" in invented.answer
+    # a bracket with a single "|" is not a source label: its number must be backed
+    fake = verify_answer("Le budget est [Budget | 777 000 euros] selon la direction.", evidence, {}, question="budget")
+    assert "777 000" not in fake.answer
+
+
+@pytest.mark.parametrize(("message", "intent"), [
+    ("Rédige un court message pour prévenir mon manager que je pose 3 jours de congés en mars.", "DIRECT_LOCAL"),
+    ("Reformule ce texte : je serai en congés la semaine prochaine.", "DIRECT_LOCAL"),
+    ("Rédige un mail qui résume la politique de congés.", "LOCAL_DOCUMENTS"),
+    ("Écris un message à l'équipe pour annoncer le budget marketing 2025.", "LOCAL_DOCUMENTS"),
+    ("Rédige une note sur notre procédure de recrutement.", "LOCAL_DOCUMENTS"),
+])
+async def test_a_writing_task_uses_the_documents_only_when_it_asks_for_company_data(message, intent):
+    from app.agent.intent_router import route_question
+    from app.websearch.intent import decide_search_mode
+
+    async def no_classifier(*args, **kwargs):
+        return None
+
+    route = await route_question(message, web_decision=decide_search_mode(message, enabled=False),
+                                 complete_json=no_classifier)
+    assert route.intent == intent

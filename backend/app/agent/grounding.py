@@ -340,6 +340,16 @@ def _is_reference(line: str, number: _Number) -> bool:
     return bool(number.bare and _REFERENCE_BEFORE_RE.search(line[max(0, number.start - 24) : number.start]))
 
 
+def _in_source_header(line: str, number: _Number) -> bool:
+    """A number inside a source label the model copied from its context,
+    "[Titre | DÉPARTEMENT | NIVEAU ...]": metadata, not a claim. Without
+    this, one such number made the whole correct sentence disappear."""
+    opening = line.rfind("[", 0, number.start)
+    closing = line.find("]", number.end)
+    return (opening >= 0 and closing >= 0 and "]" not in line[opening:number.start]
+            and line[opening:closing].count("|") >= 2)
+
+
 _DATE_RE = re.compile(
     r"\b(?P<day>0?[1-9]|[12]\d|3[01])\s+(?P<month>janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre|"
     r"january|february|march|april|may|june|july|august|september|october|november|december)\s+(?P<year>(?:19|20)\d{2})\b"
@@ -467,7 +477,8 @@ def verify_answer(
             header_cells = None
         bad: list[_Number] = []
         for number in _find_numbers(line):
-            if number.is_small_bare_int() or _is_list_marker(line, number) or _is_reference(line, number):
+            if (number.is_small_bare_int() or _is_list_marker(line, number) or _is_reference(line, number)
+                    or _in_source_header(line, number)):
                 continue
             date_backing = _date_component_backing(line, number, evidence)
             if date_backing:

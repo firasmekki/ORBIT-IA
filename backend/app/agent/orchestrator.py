@@ -795,6 +795,22 @@ async def run_agent_turn(
                     messages.append({"role": "tool", "tool_call_id": call.get("id"), "name": name,
                                      "content": json.dumps(public_tool_result(result), ensure_ascii=False)})
 
+            # Out of tool rounds. If authorised documents were already read,
+            # answer from them (no more tools) instead of giving up - the
+            # grounding checks that answer like any other.
+            if sources_by_doc:
+                messages.append({"role": "system", "content": (
+                    "Tu as atteint le nombre maximal d'appels d'outils. Réponds maintenant à la question en "
+                    "t'appuyant UNIQUEMENT sur les résultats d'outils déjà obtenus ci-dessus, en citant les "
+                    f"documents utilisés. Si l'information n'y figure pas, écris « {NO_DATA_ANSWER} »."
+                )})
+                with turn_metrics.stage("llm_answer"):
+                    final = await chat_completion(messages)
+                answer, _ = strip_chart_code(final.get("content") or "")
+                if answer.strip():
+                    report = verify_answer(answer, evidence, sources_by_doc, question=message)
+                    return AgentTurnResult(answer=report.answer, sources=report.sources, tool_trace=tool_trace,
+                                           reference_context=reference_context_holder.get("value"))
             # No answer was composed, so no document was used.
             return AgentTurnResult(
                 answer=(
@@ -916,8 +932,9 @@ async def _ground_with_search(
                     "Extraits de documents internes déjà filtrés selon les permissions de l'utilisateur, "
                     "pertinents pour sa question :\n\n"
                     f"{excerpt_block}\n\n"
-                    "Réponds en te basant UNIQUEMENT sur ces extraits et cite les titres des documents que tu "
-                    "utilises réellement. Quand tu donnes une règle, donne-la en entier avec les conditions, "
+                    "Réponds en te basant UNIQUEMENT sur ces extraits et cite les documents que tu utilises "
+                    "réellement par leur titre exact : la première partie de l'en-tête entre crochets, sans le "
+                    "département ni le niveau. Quand tu donnes une règle, donne-la en entier avec les conditions, "
                     "justificatifs, délais et exceptions que l'extrait y attache. "
                     "Chaque nombre de ta réponse doit figurer tel quel dans un extrait, "
                     "avec le même intitulé et la même année. Si une donnée demandée n'y figure pas, écris "

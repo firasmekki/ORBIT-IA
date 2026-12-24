@@ -175,6 +175,13 @@ _COMPANY_RE = re.compile(
     r"|\b(in|from)\s+my\s+(documents?|files?)\b"
     r"|(ملف|ملفات|وثيقة|وثائق|مستند|مستندات|العقد|عقدي|تقرير|الميزانية|مشروع|المشروع|شركتنا)"
 )
+COMPANY_REASON = "question sur l'entreprise ou ses documents"
+# What makes a writing task need the company's material: it asks for a rule, a
+# figure, a summary or a document - not merely a company word in the text.
+_ASKS_COMPANY_DATA_RE = re.compile(
+    r"\b(selon|d apres|a partir d|politique|procedure|procedures|regles?|reglement|budgets?|montants?|chiffres?"
+    r"|combien|quels?|quelles?|resume|resumer|resumant|synthese|documents?|rapports?|notre|nos|contrat|grille)\b"
+)
 _FILENAME_RE = re.compile(r"\b[\w\-. ]{1,80}\.(pdf|docx?|xlsx?|xlsm|csv|pptx?|txt|md|odt|ods|png|jpe?g|webp)\b", re.I)
 
 
@@ -206,7 +213,7 @@ def has_document_signal(message: str, *, pending_context: dict | None = None, wo
     if is_variation_request(message) and re.search(r"\bbudget|montant|cout|salaire|chiffre\b", _norm(message)):
         return "variation d'une donnée de l'entreprise"
     if _COMPANY_RE.search(_norm(message)):
-        return "question sur l'entreprise ou ses documents"
+        return COMPANY_REASON
     return None
 
 
@@ -334,6 +341,11 @@ async def route_question(
     web_mode = web_decision.mode in (WEB, WEB_HYBRID, WEB_DISABLED)
     web_skipped = web_decision.needs_web and not web_mode
 
+    # "Rédige un message pour prévenir mon manager que je pose 3 jours de
+    # congés": a writing task that merely names a company word ("congés") and
+    # asks for no company data is a writing task, not a document question.
+    if document_reason == COMPANY_REASON and is_direct_task(core) and not _ASKS_COMPANY_DATA_RE.search(_norm(core)):
+        return Route(DIRECT_LOCAL, False, False, "rédaction, reformulation ou calcul")
     if document_reason and web_mode and (document_reason not in PIPELINE_REASONS or web_decision.explicit):
         return Route(HYBRID, True, True, f"{document_reason} + information externe", web_query)
     if document_reason:

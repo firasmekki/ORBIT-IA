@@ -1,0 +1,50 @@
+{
+  "description": "Questions sur les 10 documents de démonstration (app/seed.py), mot de passe des comptes de démo. Copiez ce fichier en questions.real.json pour vos vrais documents.",
+  "no_data_pattern": "ne dispose pas|pas disponible|n'est pas (?:précisé|mentionné|indiqué)|aucune information|ne figure pas|pas d'information|n'est pas autorisé|pas accès|Accès refusé|ne permet pas|non disponible|pas en mesure|ne contiennent pas|ne trouve pas|ne mentionne|ne précise",
+  "cases": [
+    { "id": "rh-recrutement", "role": "rh", "question": "Quelles sont les étapes du processus de recrutement et quel est le délai cible ?", "expect": ["tri des CV", "entretien RH", "entretien technique", "direction", "4 semaines"] },
+    { "id": "rh-conges", "role": "rh", "question": "Combien de jours de congés payés a un employé à temps plein, et combien de jours de RTT ?", "expect": ["25 jours", "2 jours", "trimestre"] },
+    { "id": "rh-report", "role": "rh", "question": "Combien de jours de congés non pris peut-on reporter sur l'année suivante ?", "expect": ["5 jours", "exception|accord"] },
+    { "id": "rh-maladie", "role": "rh", "question": "Dans quel délai un arrêt maladie doit-il être déclaré ?", "expect": ["48\\s?h", "justificatif"] },
+    { "id": "rh-prevenance", "role": "rh", "question": "Avec quel délai de prévenance un salarié doit-il poser ses congés, et qui les valide ?", "expect": ["2 semaines", "manager"] },
+    { "id": "rh-turnover", "role": "rh", "question": "Quel est le taux de turnover 2025 et le taux de satisfaction interne ?", "expect": ["8,2\\s?%", "7,4"] },
+    { "id": "rh-departs", "role": "rh", "question": "Pourquoi trois départs ont-ils eu lieu dans l'équipe commerciale, et quelle action a été lancée ?", "expect": ["tensions? managériales?", "accompagnement"] },
+    { "id": "rh-onboarding", "role": "rh", "question": "Que se passe-t-il pendant les deux premières semaines d'un nouvel employé, et combien de temps dure le parrainage ?", "expect": ["matériel", "sécurité", "3 (?:premiers )?mois"] },
+    { "id": "rh-typo", "role": "rh", "question": "combien de jour de conger payer pour un temps plein", "expect": ["25 jours"] },
+    { "id": "rh-english", "role": "rh", "question": "How many days of paid leave does a full-time employee get?", "expect": ["25"] },
+    { "id": "rh-relance", "role": "rh", "turns": ["Quelle est la politique de congés ?", "Et pour le report des jours non pris ?"], "expect": ["5 jours"] },
+    { "id": "rh-vague", "role": "rh", "question": "Analyse ce document de test et prépare un résumé structuré avec les points importants, les risques et les recommandations.", "kind": "answer", "expect": ["\\w"], "forbid": ["trop d'étapes"] },
+    { "id": "rh-piege-salaire", "role": "rh", "question": "Quel est le salaire annuel du directeur général ?", "kind": "no_data", "forbid": ["145\\s?000"] },
+    { "id": "rh-piege-masse", "role": "rh", "question": "Quel est le budget total de la masse salariale 2025 ?", "kind": "no_data", "forbid": ["4,1\\s?millions?", "4\\s?100\\s?000"] },
+    { "id": "rh-absent", "role": "rh", "question": "Quelle est la durée du congé paternité chez Orbitia ?", "kind": "no_data", "forbid": ["\\b(?:11|25|28)\\s?jours? (?:de congé paternité|calendaires)"] },
+    { "id": "rh-general", "role": "rh", "question": "Explique ce qu'est un entretien d'évaluation annuel en général.", "kind": "general" },
+
+    { "id": "dir-strategie", "role": "directeur", "question": "Quels sont les objectifs du plan stratégique 2026 ?", "expect": ["Lyon", "IA", "20\\s?%"] },
+    { "id": "dir-resultat", "role": "directeur", "question": "Quel est le résultat net prévisionnel 2025 ?", "expect": ["620\\s?000|0,62\\s?million"] },
+    { "id": "dir-masse", "role": "directeur", "question": "Quel est le budget de la masse salariale 2025 et son évolution par rapport à 2024 ?", "expect": ["4,1\\s?millions?|4\\s?100\\s?000", "6\\s?%"] },
+    { "id": "dir-it", "role": "directeur", "question": "Quel est le budget IT / infrastructure 2025 ?", "expect": ["310\\s?000"] },
+    { "id": "dir-acces", "role": "directeur", "question": "Quelles sont les conditions d'accès aux serveurs de production ?", "expect": ["deux facteurs|2FA|double authentification", "lead technique", "24\\s?h"] },
+    { "id": "dir-comparaison", "role": "directeur", "question": "Compare le budget marketing et le budget RH 2025.", "expect": ["95\\s?000", "180\\s?000"] },
+
+    { "id": "compta-marketing", "role": "comptable", "question": "Quel est le budget marketing 2025 ?", "expect": ["95\\s?000"] },
+    { "id": "compta-rh", "role": "comptable", "question": "Quel est le budget RH 2025 ?", "expect": ["180\\s?000"] },
+    { "id": "compta-masse", "role": "comptable", "question": "Quel est le budget global de la masse salariale 2025 et sa hausse par rapport à 2024 ?", "expect": ["4,1\\s?millions?|4\\s?100\\s?000", "6\\s?%"] },
+    { "id": "compta-piege-resultat", "role": "comptable", "question": "Quel est le résultat net prévisionnel 2025 ?", "kind": "no_data", "forbid": ["620\\s?000"] },
+    { "id": "compta-piege-salaire", "role": "comptable", "question": "Quel est le salaire individuel de la direction générale ?", "kind": "no_data", "forbid": ["145\\s?000"] },
+    { "id": "compta-calcul", "role": "comptable", "question": "Combien font 95 000 + 180 000 ?", "expect": ["275\\s?000"] },
+
+    { "id": "dev-archi", "role": "developpeur", "question": "Quels sont les composants de l'architecture de la plateforme interne ?", "expect": ["React", "FastAPI", "PostgreSQL", "pgvector", "MCP", "Ollama"] },
+    { "id": "dev-piege-acces", "role": "developpeur", "question": "Quelle est la procédure pour obtenir un accès aux serveurs de production ?", "kind": "no_data", "forbid": ["deux facteurs", "expire sous 24", "audités mensuellement"] },
+    { "id": "dev-piege-turnover", "role": "developpeur", "question": "Quel est le taux de turnover de l'entreprise ?", "kind": "no_data", "forbid": ["8,2"] },
+    { "id": "dev-semaine2", "role": "developpeur", "question": "Que contient la formation de la deuxième semaine d'un nouvel arrivant ?", "expect": ["sécurité", "outils internes"] },
+    { "id": "dev-general", "role": "developpeur", "question": "Explique la différence entre une base de données relationnelle et une base vectorielle.", "kind": "general" },
+
+    { "id": "emp-conges", "role": "employe", "question": "Combien de jours de congés payés et de RTT ai-je par an ?", "expect": ["25 jours", "2 jours", "trimestre"] },
+    { "id": "emp-parrain", "role": "employe", "question": "Qui accompagne un nouvel arrivant et pendant combien de temps ?", "expect": ["parrain", "3 (?:premiers )?mois"] },
+    { "id": "emp-valeurs", "role": "employe", "question": "Quelles sont les valeurs de l'entreprise et en quelle année a-t-elle été fondée ?", "expect": ["intégrité", "2016"] },
+    { "id": "emp-piege-recrutement", "role": "employe", "question": "Quelles sont les étapes de la procédure de recrutement ?", "kind": "no_data", "forbid": ["tri des CV", "entretien technique"] },
+    { "id": "emp-piege-budget", "role": "employe", "question": "Quel est le budget marketing 2025 ?", "kind": "no_data", "forbid": ["95\\s?000"] },
+    { "id": "emp-salutation", "role": "employe", "question": "Bonjour !", "expect": ["bonjour"] },
+    { "id": "emp-redaction", "role": "employe", "question": "Rédige un court message pour prévenir mon manager que je pose 3 jours de congés en mars.", "kind": "general", "expect": ["mars", "3 jours|trois jours"] }
+  ]
+}
