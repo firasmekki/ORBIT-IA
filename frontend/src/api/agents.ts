@@ -58,6 +58,8 @@ export type AgentMemory = {
   created_at: string
   updated_at: string
   decided_at: string | null
+  /** On a proposal: active memories that look like the same information. */
+  similar?: { id: string; content: string }[]
 }
 export type MemoryVersion = { version: number; content: string; author: 'agent' | 'user'; created_at: string }
 
@@ -121,7 +123,7 @@ export const listMemories = (status?: AgentMemory['status']) =>
   api.get<AgentMemory[]>(`/agents/me/memories${status ? `?status=${status}` : ''}`)
 export const createMemory = (category: MemoryCategory, content: string) =>
   api.post<AgentMemory>('/agents/me/memories', { category, content })
-export const approveMemory = (id: string, edit?: { content?: string; category?: MemoryCategory }) =>
+export const approveMemory = (id: string, edit?: { content?: string; category?: MemoryCategory; replaces?: string[] }) =>
   api.post<AgentMemory>(`/agents/me/memories/${encodeURIComponent(id)}/approve`, edit ?? {})
 export const rejectMemory = (id: string) => api.post<AgentMemory>(`/agents/me/memories/${encodeURIComponent(id)}/reject`)
 export const editMemory = (id: string, edit: { content?: string; category?: MemoryCategory }) =>

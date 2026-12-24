@@ -150,10 +150,12 @@ def test_the_worker_keeps_every_retrieved_document_but_confirms_only_the_cited_o
     assert [(s["ref"], s["status"]) for s in done.sources] == [
         (1, CONSULTED), (2, VERIFIED), (3, VERIFIED), (4, CONSULTED), (5, CONSULTED)]
     _, events = mis.get_mission(db, user, mission_id)
-    assert [e.kind for e in events] == ["planned", "approved", "started", "sources_retrieved", "completed"]
+    kinds = [e.kind for e in events]
+    assert kinds == ["planned", "approved", "started", "step_started", "step_completed", "step_started", "step_completed",
+                     "sources_retrieved", "completed"]
     completed = events[-1].detail
     assert completed["verified_refs"] == [2, 3] and completed["unknown_refs"] == [] and completed["sources_count"] == 5
-    assert events[3].detail == {"count": 5}
+    assert events[kinds.index("sources_retrieved")].detail == {"count": 5}  # the same 5 excerpts, numbered once
 
     # the API carries the number and the kind of each source
     body = _client(agents_router.router, db, user).get(f"/api/agents/me/missions/{mission_id}").json()
@@ -161,7 +163,7 @@ def test_the_worker_keeps_every_retrieved_document_but_confirms_only_the_cited_o
         (2, "Procédure de recrutement", VERIFIED), (3, "Politique de congés", VERIFIED)]
 
     # the prompt asks to tell facts, calculations and gaps apart, and no meta sentence
-    system = " ".join(m["content"] for m in seen["prompts"][0] if m["role"] == "system")
+    system = " ".join(m["content"] for m in seen["prompts"][-1] if m["role"] == "system")  # the final report
     assert "calcul :" in system and "information manquante" in system and "Fin du rapport" in system
     assert "extraits numérotés fournis" not in system
 
@@ -183,3 +185,46 @@ def test_another_user_cannot_read_a_mission_or_its_sources(db, make_test_user, m
         assert client.get(f"/api/agents/me/missions/{mission_id}").status_code == 404
         assert all(m["id"] != str(mission_id) for m in client.get("/api/agents/me/missions").json())
         assert client.post(f"/api/agents/me/missions/{mission_id}/cancel").status_code == 404
+
+
+# --- P3: missions carried out step by step -----------------------------------------------------------------
+
+def test_a_cancel_during_a_step_stops_the_mission_before_the_next_one(db, make_test_user, monkeypatch):
+    from app.core.database import SessionLocal
+    user = make_test_user(username="src_cancel", role="HR")
+    _fake_planner(monkeypatch, _plan("document_analysis", "reporting", "hr_process_analysis"))
+    mission = _plan_now(db, user, QUESTION)
+    mis.approve_mission(db, user, mission.id)
+    seen = _fake_execution(monkeypatch, results=_items(), answer=REPORT)
+    searched = mis.mcp_client.call_tool
+
+    async def call_tool(session, name, arguments):  # the owner cancels while step 1 searches
+        result = await searched(session, name, arguments)
+        other = SessionLocal()
+        try:
+            other.get(AgentMission, mission.id).cancel_requested = True
+            other.commit()
+        finally:
+            other.close()
+        return result
+
+    monkeypatch.setattr(mis.mcp_client, "call_tool", call_tool)
+    mission_id, outcome = _run_next()
+    assert outcome == "cancelled" and _fresh(AgentMission, mission_id).status == "cancelled"
+    assert len(seen["tool_calls"]) == 1, "step 2 never started"
+    kinds = [e.kind for e in mis.get_mission(db, user, mission_id)[1]]
+    assert kinds.count("step_completed") == 1 and kinds[-1] == "cancelled" and "completed" not in kinds
+
+
+def test_a_step_without_documents_is_marked_as_part_of_the_final_synthesis(db, make_test_user, monkeypatch):
+    user = make_test_user(username="src_synth", role="HR")
+    _fake_planner(monkeypatch, _plan("document_analysis", "task_management"))
+    mission = _plan_now(db, user, QUESTION)
+    mis.approve_mission(db, user, mission.id)
+    seen = _fake_execution(monkeypatch, results=_items(), answer=REPORT)
+    mission_id, outcome = _run_next()
+    assert outcome == "completed"
+    steps = [e.detail for e in mis.get_mission(db, user, mission_id)[1] if e.kind == "step_completed"]
+    assert [(s["index"], s["mode"]) for s in steps] == [(1, "documents"), (2, "synthesis")]
+    assert steps[1]["refs"] == [] and steps[1]["notes"] == ""
+    assert len(seen["tool_calls"]) == 1 and len(seen["prompts"]) == 2  # notes of step 1 + final report

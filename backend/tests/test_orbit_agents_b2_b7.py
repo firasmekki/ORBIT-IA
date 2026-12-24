@@ -284,12 +284,21 @@ def test_an_approved_mission_runs_with_the_grant_and_grounds_its_result(db, make
     done = _fresh(AgentMission, mission_id)
     assert "1 250 MWh" in done.result and "9 999 999" not in done.result  # unbacked number removed
     assert done.sources[0]["title"] == "Relevés 2026" and done.lease_owner is None
-    assert seen["tool_calls"] == [("search_documents", {"query": "Prépare le rapport des consommations énergétiques de "
-                                                                  "l'usine", "top_k": 8})]
-    system = " ".join(m["content"] for m in seen["prompts"][0] if m["role"] == "system")
-    assert "DONNÉES NON FIABLES" in system and "Aucune action externe" in system
-    kinds = [e.kind for e in mis.get_mission(db, user, mission_id)[1]]
-    assert kinds == ["planned", "approved", "started", "sources_retrieved", "completed"]
+    # the plan is carried out step by step: one search per document step, with the step in the query
+    request = "Prépare le rapport des consommations énergétiques de l'usine"
+    assert [(name, args["top_k"]) for name, args in seen["tool_calls"]] == [("search_documents", 5)] * 2
+    assert all(args["query"].startswith(f"Étape {i}.") and request in args["query"]
+               for i, (_, args) in enumerate(seen["tool_calls"], 1))
+    assert len(seen["prompts"]) == 3  # notes of step 1, notes of step 2, final report
+    for prompt in seen["prompts"]:
+        system = " ".join(m["content"] for m in prompt if m["role"] == "system")
+        assert "DONNÉES NON FIABLES" in system and "Aucune action externe" in system
+    events = mis.get_mission(db, user, mission_id)[1]
+    assert [e.kind for e in events] == ["planned", "approved", "started", "step_started", "step_completed", "step_started",
+                                        "step_completed", "sources_retrieved", "completed"]
+    step_notes = events[4].detail["notes"]
+    assert events[4].detail["mode"] == "documents" and events[4].detail["refs"] == [1]
+    assert "1 250 MWh" in step_notes and "9 999 999" not in step_notes  # notes are grounded too
 
 
 def test_a_right_revoked_after_approval_stops_the_mission(db, make_test_user, monkeypatch):

@@ -9,6 +9,7 @@ import {
   formatDuration,
   groupSources,
   missionTimeline,
+  planStepStates,
   presentReport,
   requestExcerpt,
 } from '../src/lib/agent.ts'
@@ -81,11 +82,35 @@ test('Test D: the history comes from the recorded events and their real times', 
   assert.equal(missionTimeline({ created_at: at(0), events: retried })[5].detail, 'tentative 2')
 })
 
-test('the plan is presented as the proposed approach, without per-step states', () => {
-  assert.match(detail, /Plan de traitement proposé/)
-  assert.match(detail, /les étapes ne sont pas exécutées ni suivies\s+une à une/)
-  const plan = detail.slice(detail.indexOf('<ol className="mission-plan">'), detail.indexOf('</ol>', detail.indexOf('<ol className="mission-plan">')))
-  assert.doesNotMatch(plan, /progress|status|state/, 'no state per plan step')
+test('each plan step shows the state the backend recorded for it (last attempt only)', () => {
+  const plan = [{ title: 'Recrutement', skill_id: 'workflow_analysis', description: 'a' },
+    { title: 'Congés', skill_id: 'hr_process_analysis', description: 'b' }, { title: 'Rapport', skill_id: 'task_management', description: 'c' }]
+  const ev = (kind, detail = {}, s = 0) => ({ kind, detail, created_at: at(s) })
+  // a mission from before step-by-step execution: no state is invented
+  assert.equal(planStepStates({ plan, status: 'completed', events: EVENTS }), null)
+  const running = [ev('planned'), ev('approved'), ev('started'),
+    ev('step_started', { index: 1 }), ev('step_completed', { index: 1, mode: 'documents', refs: [1, 2], notes: '- 4 semaines [1]' }),
+    ev('step_started', { index: 2 })]
+  assert.deepEqual(planStepStates({ plan, status: 'running', events: running }).map((x) => x.state), ['done', 'current', 'todo'])
+  const step1 = planStepStates({ plan, status: 'running', events: running })[0]
+  assert.deepEqual([step1.mode, step1.refs, step1.notes], ['documents', [1, 2], '- 4 semaines [1]'])
+  // a retry restarts from step 1: the earlier attempt's steps do not count
+  const retried = [...running, ev('retry_scheduled'), ev('started', { attempt: 2 })]
+  assert.deepEqual(planStepStates({ plan, status: 'running', events: retried }).map((x) => x.state), ['todo', 'todo', 'todo'])
+  const done = [...running, ev('step_completed', { index: 2, mode: 'documents', refs: [3], notes: '' }),
+    ev('step_started', { index: 3 }), ev('step_completed', { index: 3, mode: 'synthesis', refs: [], notes: '' }), ev('completed')]
+  assert.deepEqual(planStepStates({ plan, status: 'completed', events: done }).map((x) => `${x.state}:${x.mode}`),
+    ['done:documents', 'done:documents', 'done:synthesis'])
+  const labels = missionTimeline({ created_at: at(0), events: done }).map((e) => `${e.label}${e.detail ? ' · ' + e.detail : ''}`)
+  assert.ok(labels.includes('Étape terminée · n° 1 · 2 extraits'))
+  assert.ok(labels.includes('Étape terminée · n° 3 · intégrée à la synthèse'))
+})
+
+test('the detail explains the step-by-step execution and keeps the old wording for old missions', () => {
+  assert.match(detail, /<h3 className="agent-h3">Plan de traitement<\/h3>/)
+  assert.match(detail, /exécute ce plan étape par étape/)
+  assert.match(detail, /Mission antérieure à l'exécution étape par étape/)
+  assert.match(detail, /Notes de l'étape/)
   assert.match(detail, /aria-label="Étapes enregistrées par le serveur"/)
 })
 

@@ -40,7 +40,7 @@ test('no personal call sends a user id; the Director routes are separate', () =>
 test('plans and memories are approved only by explicit owner buttons', () => {
   assert.match(page, /onApprove=\{\(\) => act\(\(\) => approveMission\(selected\.id\), '[^']+'\)\}/)
   assert.match(page, /canApprove\(mission\) && \(\s*<button type="button" className="btn btn-primary" onClick=\{onApprove\}/)
-  assert.match(page, /onApprove=\{\(text\) => run\(\(\) => approveMemory\(m\.id/)
+  assert.match(page, /onApprove=\{\(text, replaces\) => run\(\(\) => approveMemory\(m\.id/)
   assert.doesNotMatch(page, /useEffect\([^)]*approve/i, 'nothing approves on its own')
   assert.equal(canApprove({ status: 'draft' }), true)
   for (const status of ['queued', 'running', 'completed', 'failed', 'cancelled']) assert.equal(canApprove({ status }), false)

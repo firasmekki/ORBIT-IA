@@ -137,6 +137,17 @@ class MemoryEdit(BaseModel):
     content: str | None = Field(default=None, min_length=1, max_length=2000)
 
 
+class MemoryApprove(MemoryEdit):
+    """Approve a proposal; `replaces`: the owner's active memories it supersedes."""
+
+    replaces: list[uuid.UUID] | None = Field(default=None, max_length=10)
+
+
+class MemorySimilarOut(BaseModel):
+    id: uuid.UUID
+    content: str
+
+
 class MemoryOut(BaseModel):
     id: uuid.UUID
     category: str
@@ -148,6 +159,9 @@ class MemoryOut(BaseModel):
     created_at: datetime
     updated_at: datetime
     decided_at: datetime | None = None
+    # On a proposal: the owner's active memories that look like the same
+    # information (app/orbit_agents/memory.py::similar_active_memories).
+    similar: list[MemorySimilarOut] = []
 
 
 class MemoryVersionOut(BaseModel):

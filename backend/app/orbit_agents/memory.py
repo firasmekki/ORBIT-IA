@@ -149,13 +149,53 @@ def create_memory(db: Session, user: User, *, category: str, content: str) -> Ag
     return memory
 
 
+# Two notes this close in meaning are about the same thing ("mon code projet
+# préféré est ZEBRA-31" / "... ORYX-32": 0.18); different notes measured 0.35+
+# with the local embedding model. A match is only a suggestion to the owner.
+SIMILAR_DISTANCE = 0.25
+SIMILAR_WORDS = 0.6  # Jaccard of words, when a note has no embedding
+
+
+def similar_active_memories(db: Session, user: User, memory: AgentMemory, limit: int = 3) -> list[dict]:
+    """The owner's ACTIVE memories that look like the same piece of
+    information as `memory` - candidates it may replace. Never another
+    user's, never a proposal or a refused one."""
+    current = _current(db, memory)
+    base = (
+        select(AgentMemory.id, AgentMemoryVersion.content, AgentMemoryVersion.embedding)
+        .join(AgentMemoryVersion, (AgentMemoryVersion.memory_id == AgentMemory.id)
+              & (AgentMemoryVersion.version == AgentMemory.current_version))
+        .where(AgentMemory.user_id == user.id, AgentMemory.status == "active", AgentMemory.id != memory.id)
+    )
+    if current.embedding is not None:
+        distance = AgentMemoryVersion.embedding.cosine_distance(current.embedding)
+        rows = db.execute(base.where(AgentMemoryVersion.embedding.is_not(None), distance <= SIMILAR_DISTANCE)
+                          .order_by(distance).limit(limit)).all()
+        return [{"id": r.id, "content": r.content} for r in rows]
+    words = set(_WORD_RE.findall(normalize(current.content)))
+    similar = []
+    for r in db.execute(base).all():
+        other = set(_WORD_RE.findall(normalize(r.content)))
+        if words and other and len(words & other) / len(words | other) >= SIMILAR_WORDS:
+            similar.append({"id": r.id, "content": r.content})
+    return similar[:limit]
+
+
 def approve_memory(db: Session, user: User, memory_id, *, content: str | None = None,
-                   category: str | None = None) -> AgentMemory:
+                   category: str | None = None, replaces: list | None = None) -> AgentMemory:
     """The owner validates a proposal, possibly corrected first (a
-    correction is a new version written by the user)."""
+    correction is a new version written by the user). `replaces`: active
+    memories of the owner that this one supersedes - they stop being used
+    (refused, with the reason), their history kept."""
     memory = _own(db, user, memory_id, lock=True)
     if memory.status != "proposed":
         raise AgentMemoryError("not_a_proposal", 409)
+    replaced = []
+    for other_id in replaces or []:
+        other = _own(db, user, other_id, lock=True)  # 404 for another user's memory
+        if other.id == memory.id or other.status != "active":
+            raise AgentMemoryError("not_active", 409)
+        replaced.append(other)
     if category is not None:
         memory.category = _category(category)
     if content is not None:
@@ -165,8 +205,14 @@ def approve_memory(db: Session, user: User, memory_id, *, content: str | None = 
             _add_version(db, memory, content, "user")
     memory.status = "active"
     memory.decided_at = datetime.now(UTC)
+    for other in replaced:
+        other.status = "rejected"
+        other.reason = "Remplacée par une mémoire plus récente"
+        other.decided_at = memory.decided_at
     db.commit()
     _audit(user, "AGENT_MEMORY_APPROVED", memory)
+    for other in replaced:
+        _audit(user, "AGENT_MEMORY_REPLACED", other)
     return memory
 
 
@@ -220,7 +266,13 @@ def list_memories(db: Session, user: User, status: str | None = None) -> list[di
     )
     if status is not None:
         query = query.where(AgentMemory.status == status)
-    return [_public(memory, content) for memory, content in db.execute(query).all()]
+    out = []
+    for memory, content in db.execute(query).all():
+        public = _public(memory, content)
+        if memory.status == "proposed":  # what the owner may want to replace with it
+            public["similar"] = similar_active_memories(db, user, memory)
+        out.append(public)
+    return out
 
 
 def memory_versions(db: Session, user: User, memory_id) -> list[dict]:

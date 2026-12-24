@@ -121,10 +121,44 @@ export function missionProgress(mission: Pick<AgentMission, 'status' | 'events' 
   }))
 }
 
+export type StepState = { state: 'done' | 'current' | 'todo'; mode?: 'documents' | 'synthesis'; refs: number[]; notes: string }
+
+/** Each plan step's state from the step events of the LAST attempt (a
+ * retried mission starts again from step 1). null for a mission run before
+ * step-by-step execution existed: its steps were never tracked. */
+export function planStepStates(mission: Pick<AgentMission, 'plan' | 'events' | 'status'>): StepState[] | null {
+  const events = mission.events ?? []
+  if (!events.some((e) => e.kind === 'step_started' || e.kind === 'step_completed')) return null
+  const lastStart = events.map((e) => e.kind).lastIndexOf('started')
+  const attempt = events.slice(lastStart + 1)
+  const done = new Map<number, Record<string, unknown>>()
+  const started = new Set<number>()
+  for (const e of attempt) {
+    const index = Number(e.detail?.index)
+    if (e.kind === 'step_started') started.add(index)
+    if (e.kind === 'step_completed') done.set(index, e.detail ?? {})
+  }
+  const running = mission.status === 'running'
+  return mission.plan.map((_, i) => {
+    const d = done.get(i + 1)
+    if (d) {
+      return {
+        state: 'done',
+        mode: d.mode === 'synthesis' ? 'synthesis' : 'documents',
+        refs: Array.isArray(d.refs) ? d.refs.filter((n): n is number => typeof n === 'number') : [],
+        notes: typeof d.notes === 'string' ? d.notes : '',
+      }
+    }
+    return { state: running && started.has(i + 1) ? 'current' : 'todo', refs: [], notes: '' }
+  })
+}
+
 const EVENT_LABELS: Record<string, string> = {
   planned: 'Plan proposé',
   approved: 'Plan approuvé',
   started: 'Exécution démarrée',
+  step_started: 'Étape démarrée',
+  step_completed: 'Étape terminée',
   sources_retrieved: 'Documents récupérés',
   retry_scheduled: 'Nouvelle tentative programmée',
   lease_expired: 'Exécution interrompue, reprise',
@@ -145,6 +179,12 @@ export function missionTimeline(mission: Pick<AgentMission, 'created_at' | 'even
     let detail: string | undefined
     if (e.kind === 'sources_retrieved' && typeof d.count === 'number') detail = `${d.count} document${d.count > 1 ? 's' : ''}`
     if (e.kind === 'started' && typeof d.attempt === 'number' && d.attempt > 1) detail = `tentative ${d.attempt}`
+    if ((e.kind === 'step_started' || e.kind === 'step_completed') && typeof d.index === 'number') {
+      detail = `n° ${d.index}${typeof d.title === 'string' ? ` · ${d.title}` : ''}`
+      if (e.kind === 'step_completed' && Array.isArray(d.refs)) {
+        detail += d.refs.length ? ` · ${d.refs.length} extrait${d.refs.length > 1 ? 's' : ''}` : ' · intégrée à la synthèse'
+      }
+    }
     if (e.kind === 'completed' && Array.isArray(d.verified_refs)) {
       const n = d.verified_refs.length
       detail = `${n} source${n > 1 ? 's' : ''} vérifiée${n > 1 ? 's' : ''}`

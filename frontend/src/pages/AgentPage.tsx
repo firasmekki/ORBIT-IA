@@ -65,6 +65,7 @@ import {
   missionGroup,
   missionProgress,
   missionTimeline,
+  planStepStates,
   newIdempotencyKey,
   presentReport,
   requestExcerpt,
@@ -716,6 +717,7 @@ function MissionDetail({ mission, disabled, onApprove, onCancel, onSavePlaybook,
   const status = MISSION_STATUS[mission.status]
   const running = executionDuration(mission)
   const sources = groupSources(mission)
+  const steps = planStepStates(mission)
   const longRequest = mission.request.length > 220 || mission.request.split('\n').length > 3
   return (
     <article className="card card-pad mission-detail" aria-labelledby="mission-detail-title">
@@ -750,19 +752,51 @@ function MissionDetail({ mission, disabled, onApprove, onCancel, onSavePlaybook,
         ))}
       </ol>
 
-      <h3 className="agent-h3">Plan de traitement proposé</h3>
-      <p className="agent-note mission-plan-note">
-        L'approche proposée par l'agent et soumise à votre validation. Elle guide la rédaction : l'agent recherche
-        une fois dans vos documents autorisés puis rédige le résultat ; les étapes ne sont pas exécutées ni suivies
-        une à une.
-      </p>
+      <h3 className="agent-h3">Plan de traitement</h3>
+      {steps ? (
+        <p className="agent-note mission-plan-note">
+          L'agent exécute ce plan étape par étape : chaque étape qui porte sur des documents fait sa propre recherche
+          dans vos documents autorisés et rédige ses notes, puis le résultat final est rédigé à partir de tout ce qui a
+          été lu.
+        </p>
+      ) : mission.status === 'draft' ? (
+        <p className="agent-note mission-plan-note">
+          L'approche proposée par l'agent. Après votre validation, il l'exécute étape par étape et vous suivez ici
+          l'avancement de chaque étape.
+        </p>
+      ) : (
+        <p className="agent-note mission-plan-note">
+          Mission antérieure à l'exécution étape par étape : l'agent a recherché une fois dans vos documents autorisés
+          puis rédigé le résultat ; les étapes n'ont pas été suivies une à une.
+        </p>
+      )}
       <ol className="mission-plan">
-        {mission.plan.map((step, i) => (
-          <li key={i}>
-            <strong>{step.title}</strong>
-            <span>{step.description}</span>
-          </li>
-        ))}
+        {mission.plan.map((step, i) => {
+          const s = steps?.[i]
+          return (
+            <li key={i} className={s ? `plan-step plan-step-${s.state}` : undefined}>
+              <span className="plan-step-head">
+                <strong>{step.title}</strong>
+                {s && (
+                  <span className={`plan-step-badge is-${s.state}`}>
+                    {s.state === 'done'
+                      ? s.mode === 'synthesis'
+                        ? 'Intégrée à la synthèse'
+                        : `Terminée · ${s.refs.length} extrait${s.refs.length > 1 ? 's' : ''}`
+                      : s.state === 'current' ? 'En cours…' : 'À venir'}
+                  </span>
+                )}
+              </span>
+              <span>{step.description}</span>
+              {s?.notes && (
+                <details className="plan-step-notes">
+                  <summary>Notes de l'étape</summary>
+                  <MarkdownMessage content={presentReport(s.notes)} />
+                </details>
+              )}
+            </li>
+          )
+        })}
       </ol>
       {(canApprove(mission) || canCancel(mission)) && (
         <div className="mission-actions">
@@ -920,7 +954,8 @@ function MemoryPanel({ disabled, onChange }: { disabled: boolean; onChange: () =
               <h2 className="agent-h2">{g.title} <span className="agent-count">{items.length}</span></h2>
               {items.length === 0 ? <div className="card empty-state">{g.empty}</div> : items.map((m) => (
                 <MemoryCard key={`${m.id}:${m.version}:${m.status}`} memory={m} disabled={disabled}
-                  onApprove={(text) => run(() => approveMemory(m.id, text !== m.content ? { content: text } : undefined))}
+                  onApprove={(text, replaces) => run(() => approveMemory(m.id, {
+                    ...(text !== m.content ? { content: text } : {}), ...(replaces?.length ? { replaces } : {}) }))}
                   onReject={() => run(() => rejectMemory(m.id))}
                   onEdit={(text) => run(() => editMemory(m.id, { content: text }))}
                   onDelete={() => { if (confirm('Supprimer définitivement cette mémoire et ses versions ?')) void run(() => deleteMemory(m.id)) }} />
@@ -936,7 +971,8 @@ function MemoryPanel({ disabled, onChange }: { disabled: boolean; onChange: () =
 function MemoryCard({ memory, disabled, onApprove, onReject, onEdit, onDelete }: {
   memory: AgentMemory
   disabled: boolean
-  onApprove: (text: string) => void
+  /** replaces: active memories this proposal takes the place of. */
+  onApprove: (text: string, replaces?: string[]) => void
   onReject: () => void
   onEdit: (text: string) => void
   onDelete: () => void
@@ -958,13 +994,26 @@ function MemoryCard({ memory, disabled, onApprove, onReject, onEdit, onDelete }:
       ) : (
         <p className="memory-text">{memory.content}</p>
       )}
-      {memory.reason && memory.status === 'proposed' && <p className="agent-note">Motif : {memory.reason}</p>}
+      {memory.reason && memory.status !== 'active' && <p className="agent-note">Motif : {memory.reason}</p>}
+      {memory.status === 'proposed' && memory.similar && memory.similar.length > 0 && (
+        <div className="hint-banner memory-similar" role="note">
+          <p>Ressemble à {memory.similar.length > 1 ? 'des mémoires déjà validées' : 'une mémoire déjà validée'} :</p>
+          <ul>{memory.similar.map((s) => <li key={s.id}>« {s.content} »</li>)}</ul>
+          <p>« Valider et remplacer » garde seulement la nouvelle ; l'ancienne passe dans « Refusées », avec son historique.</p>
+        </div>
+      )}
       <div className="memory-actions">
         {memory.status === 'proposed' && (
           <>
             <button type="button" className="btn btn-primary" disabled={disabled || !text.trim()} onClick={() => onApprove(text.trim())}>
               {text.trim() !== memory.content ? 'Corriger et valider' : 'Valider'}
             </button>
+            {memory.similar && memory.similar.length > 0 && (
+              <button type="button" className="btn" disabled={disabled || !text.trim()}
+                onClick={() => onApprove(text.trim(), memory.similar!.map((s) => s.id))}>
+                Valider et remplacer
+              </button>
+            )}
             <button type="button" className="btn" onClick={onReject}>Refuser</button>
           </>
         )}

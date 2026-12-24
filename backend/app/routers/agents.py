@@ -26,6 +26,7 @@ from app.schemas.agent import (
     AgentProfileUpdate,
     AgentSkillsOut,
     MemoryCreate,
+    MemoryApprove,
     MemoryEdit,
     MemoryOut,
     MemoryVersionOut,
@@ -142,12 +143,13 @@ def edit_memory(memory_id: uuid.UUID, payload: MemoryEdit, db: Session = Depends
 
 
 @router.post("/me/memories/{memory_id}/approve", response_model=MemoryOut)
-def approve_memory(memory_id: uuid.UUID, payload: MemoryEdit | None = None, db: Session = Depends(get_db),
+def approve_memory(memory_id: uuid.UUID, payload: MemoryApprove | None = None, db: Session = Depends(get_db),
                    user: User = Depends(get_current_user)) -> MemoryOut:
     """The owner's validation - the only way a proposal becomes active."""
-    payload = payload or MemoryEdit()
+    payload = payload or MemoryApprove()
     try:
-        memory_engine.approve_memory(db, user, memory_id, content=payload.content, category=payload.category)
+        memory_engine.approve_memory(db, user, memory_id, content=payload.content, category=payload.category,
+                                     replaces=payload.replaces)
         return MemoryOut(**memory_engine.get_memory(db, user, memory_id))
     except memory_engine.AgentMemoryError as error:
         raise _fail(error) from None
