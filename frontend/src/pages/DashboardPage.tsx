@@ -124,11 +124,11 @@ export function DashboardPage() {
                 <BarChart data={activity} margin={{ top: 8, right: 4, bottom: 0, left: 4 }}>
                   <XAxis dataKey="day" tickLine={false} axisLine={false} interval={1} tick={{ fontSize: 11, fill: '#98a2b3' }} />
                   <Tooltip
-                    cursor={{ fill: 'rgba(31,122,224,0.06)' }}
+                    cursor={{ fill: 'color-mix(in srgb, var(--accent) 8%, transparent)' }}
                     formatter={(value) => [value, 'Conversations']}
                     contentStyle={{ borderRadius: 8, border: '1px solid #e4e7ec', fontSize: 12 }}
                   />
-                  <Bar dataKey="count" fill="#1f7ae0" radius={[4, 4, 0, 0]} maxBarSize={28} />
+                  <Bar dataKey="count" fill="var(--accent)" radius={[4, 4, 0, 0]} maxBarSize={28} />
                 </BarChart>
               </ResponsiveContainer>
             )}
