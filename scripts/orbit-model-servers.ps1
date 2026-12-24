@@ -16,12 +16,35 @@ $OrbitRoot = Split-Path -Parent $PSScriptRoot
 $OrbitServerExe = Join-Path $OrbitRoot "local-models\bin\llama-b11474-cuda12.4\llama-server.exe"
 $OrbitLogDir = Join-Path $OrbitRoot "local-models\logs"
 $OrbitEnvPath = Join-Path $OrbitRoot ".env"
+$OrbitSecretsDir = Join-Path $OrbitRoot "local-models\secrets"
 
 function Get-OrbitEnvValue([string]$name, [string]$fallback) {
     $envText = if (Test-Path -LiteralPath $OrbitEnvPath) { Get-Content -Raw -LiteralPath $OrbitEnvPath } else { "" }
     $match = [regex]::Match($envText, "(?m)^$name=(.*)$")
     if (-not $match.Success -or [string]::IsNullOrWhiteSpace($match.Groups[1].Value)) { return $fallback }
     return $match.Groups[1].Value.Trim().Trim('"').Trim("'")
+}
+
+# The API key reaches llama-server through a file readable by this Windows
+# account only (--api-key-file), never on its command line - any local process
+# can read a command line. Rewritten only when the key in .env changes.
+function Get-OrbitApiKeyFile([string]$apiKey) {
+    if ([string]::IsNullOrWhiteSpace($apiKey)) { return $null }
+    New-Item -ItemType Directory -Force -Path $OrbitSecretsDir | Out-Null
+    $path = Join-Path $OrbitSecretsDir "llama-api-key.txt"
+    $current = if (Test-Path -LiteralPath $path) { (Get-Content -Raw -LiteralPath $path).Trim() } else { $null }
+    if ($current -ne $apiKey) {
+        [System.IO.File]::WriteAllText($path, "$apiKey`n", (New-Object System.Text.UTF8Encoding $false))
+    }
+    $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    & icacls $path /inheritance:r /grant:r "${account}:(R,W)" | Out-Null
+    return $path
+}
+
+function Get-OrbitApiKeyArgument([string]$apiKey) {
+    $path = Get-OrbitApiKeyFile $apiKey
+    if ($path) { return "--api-key-file `"$path`"" }
+    return ""
 }
 
 function Get-OrbitModelConfig([ValidateSet('llm', 'vision')][string]$Model) {
@@ -43,7 +66,7 @@ function Get-OrbitModelConfig([ValidateSet('llm', 'vision')][string]$Model) {
         $cacheRam = Get-OrbitEnvValue "LLM_CACHE_RAM_MB" "2048"
         # -1 = always loaded: a chat answer never waits for a ~40 s reload.
         $sleepIdle = Get-OrbitEnvValue "LLM_SLEEP_IDLE_SECONDS" "-1"
-        $arguments = "--model `"$modelPath`" --alias $alias --host 0.0.0.0 --port 8096 --api-key $apiKey --ctx-size $ctx --n-gpu-layers $gpuLayers --n-cpu-moe $cpuMoe --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --threads $threads --parallel 1 --batch-size 2048 --ubatch-size 512 --cache-ram $cacheRam --sleep-idle-seconds $sleepIdle"
+        $arguments = "--model `"$modelPath`" --alias $alias --host 0.0.0.0 --port 8096 $(Get-OrbitApiKeyArgument $apiKey) --ctx-size $ctx --n-gpu-layers $gpuLayers --n-cpu-moe $cpuMoe --flash-attn on --cache-type-k q8_0 --cache-type-v q8_0 --threads $threads --parallel 1 --batch-size 2048 --ubatch-size 512 --cache-ram $cacheRam --sleep-idle-seconds $sleepIdle"
         return [pscustomobject]@{
             Name = 'llm'; Port = 8096; Alias = $alias; Files = @($modelPath); Arguments = $arguments
             StdOut = Join-Path $OrbitLogDir "qwen3-server.stdout.log"; StdErr = Join-Path $OrbitLogDir "qwen3-server.stderr.log"
@@ -60,7 +83,7 @@ function Get-OrbitModelConfig([ValidateSet('llm', 'vision')][string]$Model) {
     # Unloaded after this idle period: gives back ~6 GB of VRAM and ~7 GB of
     # RAM; the next image reloads it (2-20 s).
     $sleepIdle = Get-OrbitEnvValue "VISION_SLEEP_IDLE_SECONDS" "300"
-    $arguments = "--model `"$modelPath`" --mmproj `"$projector`" --alias $alias --host 0.0.0.0 --port 8097 --api-key $apiKey --ctx-size 4096 --n-gpu-layers 99 --threads 6 --parallel 1 --batch-size 128 --ubatch-size 64 --image-min-tokens 1024 --cache-ram $cacheRam --sleep-idle-seconds $sleepIdle"
+    $arguments = "--model `"$modelPath`" --mmproj `"$projector`" --alias $alias --host 0.0.0.0 --port 8097 $(Get-OrbitApiKeyArgument $apiKey) --ctx-size 4096 --n-gpu-layers 99 --threads 6 --parallel 1 --batch-size 128 --ubatch-size 64 --image-min-tokens 1024 --cache-ram $cacheRam --sleep-idle-seconds $sleepIdle"
     return [pscustomobject]@{
         Name = 'vision'; Port = 8097; Alias = $alias; Files = @($modelPath, $projector); Arguments = $arguments
         StdOut = Join-Path $OrbitLogDir "qwen3-vl.stdout.log"; StdErr = Join-Path $OrbitLogDir "qwen3-vl.stderr.log"

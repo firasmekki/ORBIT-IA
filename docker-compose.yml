@@ -8,6 +8,8 @@ name: orbitia
 
 services:
   searxng:
+    # Comes back on its own after a reboot or a Docker restart (2026-12-24).
+    restart: unless-stopped
     image: ${SEARXNG_IMAGE:-searxng/searxng:latest}
     environment:
       SEARXNG_SECRET: ${SEARXNG_SECRET:?Set a random SEARXNG_SECRET in .env}
@@ -23,6 +25,8 @@ services:
       start_period: 30s
 
   postgres:
+    # Comes back on its own after a reboot or a Docker restart (2026-12-24).
+    restart: unless-stopped
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: orbitia
@@ -39,6 +43,8 @@ services:
       retries: 20
 
   ollama:
+    # Comes back on its own after a reboot or a Docker restart (2026-12-24).
+    restart: unless-stopped
     image: ollama/ollama:latest
     volumes:
       - orbitia_ollama_data:/root/.ollama
@@ -93,6 +99,8 @@ services:
   # API is the same, so the backend's minio-py client and the MINIO_*
   # settings below are unchanged.
   objectstore:
+    # Comes back on its own after a reboot or a Docker restart (2026-12-24).
+    restart: unless-stopped
     image: chrislusf/seaweedfs:latest
     entrypoint: ["sh", "-c"]
     command:
@@ -129,6 +137,8 @@ services:
   # The real MCP server. No `ports:` entry on purpose - it is reachable
   # only as `mcp:8090` from inside this compose network.
   mcp:
+    # Comes back on its own after a reboot or a Docker restart (2026-12-24).
+    restart: unless-stopped
     build: ./backend
     command: ["python", "-m", "app.mcp.server"]
     environment: &backend-env
@@ -208,6 +218,8 @@ services:
         condition: service_healthy
 
   backend:
+    # Comes back on its own after a reboot or a Docker restart (2026-12-24).
+    restart: unless-stopped
     build: ./backend
     # Pin host.docker.internal to Docker's explicitly configured host gateway;
     # email LLM traffic validates and dials this mapping by IP: email summaries
@@ -308,6 +320,8 @@ services:
     restart: unless-stopped
 
   frontend:
+    # Comes back on its own after a reboot or a Docker restart (2026-12-24).
+    restart: unless-stopped
     build: ./frontend
     depends_on:
       - backend
