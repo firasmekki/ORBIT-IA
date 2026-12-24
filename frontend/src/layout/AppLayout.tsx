@@ -195,7 +195,7 @@ export function AppLayout() {
         aria-label="Navigation principale"
       >
         <Link to="/" className="brand" aria-label="ORBIT AI — tableau de bord">
-          <span className="brand-mark" aria-hidden="true">O</span>
+          <img className="brand-mark" src="/logo-orbit-mark.png" alt="" aria-hidden="true" />
           <span className="brand-wordmark">
             ORBIT <span>AI</span>
           </span>

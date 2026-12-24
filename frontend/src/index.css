@@ -6,18 +6,20 @@
    ========================================================================= */
 
 :root {
-  /* Brand, sampled from the ORBIT logo */
-  /* Theme "Indigo & ardoise" (2026-12): indigo accent, slate neutrals. The
-     --brand-blue* names are kept: every screen reads them. */
-  --brand-navy: #1e1b4b;
-  --brand-navy-deep: #16143a;
-  --brand-blue: #4f46e5;
-  --brand-blue-strong: #4338ca;
-  --brand-violet: #7c3aed;
-  --brand-yellow: #f5c144;
+  /* Brand: the ORBIT identity (orbitsolutions.tn) - logo blue #0f8df4,
+     logo yellow, navy ink, slate neutrals, Montserrat titles, Lato text.
+     The --brand-blue* names are kept: every screen reads them. */
+  --brand-navy: #0f172a;
+  --brand-navy-deep: #0a0f24;
+  --brand-blue: #0f8df4;
+  --brand-blue-strong: #0a6fc4;
+  --brand-violet: #8b5cf6;
+  --brand-yellow: #ffcc33;
+  --brand-green: #30d457;
+  --brand-orange: #ff5c33;
 
-  /* Neutrals (cool slate) */
-  --bg: #f5f7fb;
+  /* Neutrals (slate, as on the website) */
+  --bg: #f8fafc;
   --surface: #ffffff;
   --surface-alt: #f1f5f9;
   --surface-sunken: #e8edf4;
@@ -28,29 +30,32 @@
   --border: #e2e8f0;
   --border-strong: #cbd5e1;
 
-  /* Accent */
-  --accent: var(--brand-blue);
-  --accent-strong: var(--brand-blue-strong);
-  --accent-soft: #eef2ff;
+  /* Accent: #0f8df4 is the brand blue (fills, rails, focus); text and white-on-blue
+     buttons use the deeper #0a6fc4 so they stay readable (contrast 5.1:1). */
+  --accent: #0a6fc4;
+  --accent-strong: #0864b3;
+  --accent-bright: var(--brand-blue);
+  --accent-soft: #e8f4fe;
   --accent-ink: #ffffff;
-  --ring: 0 0 0 3px rgba(79, 70, 229, 0.22);
+  --ring: 0 0 0 3px rgba(15, 141, 244, 0.25);
 
   --accent-yellow: var(--brand-yellow);
   --accent-yellow-ink: #4a3200;
 
   /* Semantic */
   --allow: #047857;
-  --allow-bg: #e6f7f0;
+  --allow-bg: #e6f7ec;
   --deny: #c0362c;
   --deny-bg: #fdecea;
   --warn: #9a6100;
-  --warn-bg: #fdf3dc;
-  --info: #4338ca;
-  --info-bg: #eef2ff;
+  --warn-bg: #fff5d6;
+  --info: #0a6fc4;
+  --info-bg: #e8f4fe;
 
   /* Type */
-  --font-sans: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: ui-monospace, 'Cascadia Code', 'SFMono-Regular', Consolas, Menlo, monospace;
+  --font-sans: 'Lato', 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+  --font-display: 'Montserrat Variable', 'Montserrat', var(--font-sans);
+  --font-mono: 'Geist Mono', ui-monospace, 'Cascadia Code', 'SFMono-Regular', Consolas, Menlo, monospace;
   --text-xs: 11.5px;
   --text-sm: 12.5px;
   --text-base: 14px;
@@ -68,13 +73,14 @@
   --space-6: 24px;
   --space-8: 32px;
 
-  /* Shape and elevation */
-  --radius-sm: 6px;
+  /* Shape and elevation (rounded-2xl cards, pill buttons) */
+  --radius-sm: 8px;
   --radius: 12px;
   --radius-lg: 16px;
-  --shadow-xs: 0 1px 2px rgba(16, 24, 40, 0.05);
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 2px 6px rgba(15, 23, 42, 0.06);
-  --shadow-lg: 0 12px 32px -8px rgba(16, 24, 40, 0.18), 0 4px 8px -4px rgba(16, 24, 40, 0.06);
+  --radius-pill: 999px;
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px -2px rgba(15, 23, 42, 0.06);
+  --shadow-lg: 0 16px 40px -12px rgba(15, 23, 42, 0.18), 0 4px 10px -4px rgba(15, 23, 42, 0.06);
 
   /* Layout */
   --sidebar-w: 248px;
@@ -84,19 +90,25 @@
 
   --ease: cubic-bezier(0.2, 0, 0, 1);
 
-  /* Dark navy sidebar, in both themes */
-  --sidebar-bg: #1e1b4b;
-  --sidebar-border: rgba(255, 255, 255, 0.07);
-  --sidebar-text: #c9cbea;
-  --sidebar-label: #8b8fc7;
-  --sidebar-hover: rgba(255, 255, 255, 0.06);
-  --sidebar-active: rgba(129, 140, 248, 0.22);
-  --sidebar-accent: #a5b4fc;
+  /* Sidebar: white like the website header (black in the dark theme) */
+  --sidebar-bg: #ffffff;
+  --sidebar-border: #e2e8f0;
+  --sidebar-text: #475569;
+  --sidebar-strong: #0f172a;
+  --sidebar-label: #8592a6;
+  --sidebar-hover: #f1f5f9;
+  --sidebar-active: #e8f4fe;
+  --sidebar-active-text: #0a6fc4;
+  --sidebar-accent: #0f8df4;
+  --sidebar-scrollbar: rgba(15, 23, 42, 0.15);
+
+  /* The faint 32px grid of the website background */
+  --grid-line: rgba(128, 128, 128, 0.07);
 
   --topbar-bg: rgba(255, 255, 255, 0.86);
-  --surface-subtle: #fafbfe;
-  --row-hover: #f6f7fd;
-  --overlay: rgba(30, 27, 75, 0.42);
+  --surface-subtle: #fafcfe;
+  --row-hover: #f5f9fd;
+  --overlay: rgba(15, 23, 42, 0.42);
 
   color-scheme: light;
 }
@@ -104,41 +116,54 @@
 /* ---------- dark theme (html[data-theme='dark'], set by lib/theme.ts) ---------- */
 
 :root[data-theme='dark'] {
-  --bg: #0c0f1e;
-  --surface: #13172b;
-  --surface-alt: #1a1f38;
-  --surface-sunken: #20264a;
-  --surface-subtle: #151a31;
-  --row-hover: #181d36;
-  --text: #e8e9f7;
-  --text-secondary: #c4c7e2;
-  --text-muted: #9297bb;
-  --text-faint: #6a7097;
-  --border: #272d50;
-  --border-strong: #353c68;
+  /* Pure black, as the website in dark mode */
+  --bg: #000000;
+  --surface: #0c0c0c;
+  --surface-alt: #141414;
+  --surface-sunken: #1c1c1c;
+  --surface-subtle: #0a0a0a;
+  --row-hover: #131313;
+  --text: #f5f5f5;
+  --text-secondary: #d4d4d4;
+  --text-muted: #a1a1aa;
+  --text-faint: #6b6b74;
+  --border: #222222;
+  --border-strong: #333333;
 
-  --accent: #818cf8;
-  --accent-strong: #a5b4fc;
-  --accent-soft: rgba(129, 140, 248, 0.16);
-  --ring: 0 0 0 3px rgba(129, 140, 248, 0.35);
+  --accent: #3ba7ff;
+  --accent-strong: #6cbcff;
+  --accent-soft: rgba(15, 141, 244, 0.16);
+  --accent-ink: #00111f;
+  --ring: 0 0 0 3px rgba(59, 167, 255, 0.35);
 
-  --allow: #4ccf98;
-  --allow-bg: rgba(76, 207, 152, 0.12);
-  --deny: #ff7a6e;
-  --deny-bg: rgba(255, 122, 110, 0.12);
-  --warn: #f5b74f;
-  --warn-bg: rgba(245, 183, 79, 0.12);
-  --info: #a5b4fc;
-  --info-bg: rgba(165, 180, 252, 0.12);
+  --allow: #4ade80;
+  --allow-bg: rgba(48, 212, 87, 0.12);
+  --deny: #ff7a63;
+  --deny-bg: rgba(255, 92, 51, 0.13);
+  --warn: #ffcc33;
+  --warn-bg: rgba(255, 204, 51, 0.12);
+  --info: #6cbcff;
+  --info-bg: rgba(15, 141, 244, 0.14);
 
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.35);
-  --shadow-lg: 0 16px 40px -10px rgba(0, 0, 0, 0.6), 0 4px 10px -4px rgba(0, 0, 0, 0.4);
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.5);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.5), 0 1px 3px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 16px 40px -10px rgba(0, 0, 0, 0.8), 0 4px 10px -4px rgba(0, 0, 0, 0.6);
 
-  --sidebar-bg: #0f0d2b;
-  --sidebar-border: rgba(255, 255, 255, 0.06);
-  --topbar-bg: rgba(19, 23, 43, 0.86);
-  --overlay: rgba(0, 0, 0, 0.55);
+  --sidebar-bg: #050505;
+  --sidebar-border: #1c1c1c;
+  --sidebar-text: #a1a1aa;
+  --sidebar-strong: #ffffff;
+  --sidebar-label: #6b6b74;
+  --sidebar-hover: rgba(255, 255, 255, 0.05);
+  --sidebar-active: rgba(15, 141, 244, 0.16);
+  --sidebar-active-text: #6cbcff;
+  --sidebar-accent: #3ba7ff;
+  --sidebar-scrollbar: rgba(255, 255, 255, 0.15);
+
+  --grid-line: rgba(128, 128, 128, 0.09);
+
+  --topbar-bg: rgba(0, 0, 0, 0.8);
+  --overlay: rgba(0, 0, 0, 0.6);
 
   color-scheme: dark;
 }
@@ -227,7 +252,7 @@ h3 {
   min-height: 100vh;
 }
 
-/* The sidebar is dark navy in both themes (its own tokens, :root). */
+/* The sidebar has its own tokens: white, black in the dark theme (:root). */
 .sidebar {
   width: var(--sidebar-w);
   flex-shrink: 0;
@@ -253,7 +278,7 @@ h3 {
   margin: 0 -4px;
   padding: 0 4px;
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+  scrollbar-color: var(--sidebar-scrollbar) transparent;
 }
 
 /* Collapsed = icon-only rail: every item stays reachable, its label shows
@@ -307,32 +332,27 @@ h3 {
   padding: 0;
 }
 
+/* The ORBIT logo icon (public/logo-orbit-mark.png) */
 .brand-mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  width: 34px;
+  height: 34px;
+  display: block;
   flex-shrink: 0;
-  font-weight: 800;
-  font-size: 15px;
-  color: #fff;
-  background: linear-gradient(135deg, var(--brand-blue) 0%, var(--brand-violet) 100%);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+  object-fit: contain;
 }
 
 .brand-wordmark {
-  font-size: 16px;
-  font-weight: 750;
-  letter-spacing: 0.06em;
-  color: #fff;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: var(--sidebar-strong);
   white-space: nowrap;
 }
 
 .brand-wordmark span {
-  color: var(--brand-yellow);
-  font-weight: 700;
+  color: var(--sidebar-accent);
+  font-weight: 800;
 }
 
 .nav-group {
@@ -428,12 +448,12 @@ h3 {
 
 .nav-link:hover {
   background: var(--sidebar-hover);
-  color: #fff;
+  color: var(--sidebar-strong);
 }
 
 .nav-link.active {
   background: var(--sidebar-active);
-  color: #fff;
+  color: var(--sidebar-active-text);
   font-weight: 600;
 }
 
@@ -518,7 +538,7 @@ h3 {
 
 .sidebar-collapse:hover {
   background: var(--sidebar-hover);
-  color: #fff;
+  color: var(--sidebar-strong);
 }
 
 .user-chip {
@@ -540,7 +560,7 @@ h3 {
 }
 
 .sidebar .user-chip-name {
-  color: #fff;
+  color: var(--sidebar-strong);
 }
 
 .user-chip-text {
@@ -1380,7 +1400,7 @@ label.field-label {
     display: block;
     position: fixed;
     inset: 0;
-    background: rgba(15, 27, 43, 0.4);
+    background: var(--overlay);
     z-index: 25;
   }
 
@@ -5285,43 +5305,100 @@ span.tree-toggle { cursor: default; }
   .mission-timeline time { min-width: 0; width: 100%; }
 }
 
-/* --- Theme "Indigo & ardoise": layout ---------------------------------------------
-   Marked page headers, airier cards, an indigo sidebar. Colours come from the
-   tokens above, so light and dark follow automatically. */
-.sidebar { background: linear-gradient(180deg, var(--sidebar-bg) 0%, color-mix(in srgb, var(--sidebar-bg) 82%, #000) 100%); }
+/* --- Theme ORBIT (orbitsolutions.tn): layout -------------------------------------
+   As on the company website: Montserrat titles, Lato text, small uppercase
+   mono labels, pill buttons, rounded-2xl bordered cards, a faint 32px grid
+   behind the pages, the brand blue as the only strong colour. Colours come
+   from the tokens above, so light and dark follow automatically. */
+body { font-size: 14.5px; }
+h1, h2, h3, h4,
+.kpi-value,
+.login-title,
+.login-aside-title { font-family: var(--font-display); }
+h1 { font-weight: 800; letter-spacing: -0.025em; }
+h2, h3 { font-weight: 700; letter-spacing: -0.01em; }
+::selection { background: color-mix(in srgb, var(--accent-bright, #0f8df4) 35%, transparent); }
+
+.main {
+  background-color: var(--bg);
+  background-image:
+    radial-gradient(900px 420px at 85% -120px, color-mix(in srgb, var(--brand-blue) 7%, transparent), transparent 70%),
+    linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+  background-size: auto, 32px 32px, 32px 32px;
+  background-attachment: fixed, fixed, fixed;
+}
+
 .page { padding-top: var(--space-8); }
 .page-header { margin-bottom: var(--space-8); }
-.page-header h1 {
-  position: relative;
-  padding-left: 14px;
-  font-size: var(--text-2xl);
-  font-weight: 750;
-  letter-spacing: -0.02em;
+.page-header h1 { font-size: 28px; line-height: 1.15; }
+.page-header p { font-size: 14.5px; margin-top: 8px; }
+
+/* Small uppercase mono labels (the website's "eyebrows") */
+.nav-label,
+.kpi-label,
+.data-table thead th,
+.badge {
+  font-family: var(--font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
 }
-.page-header h1::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 0.18em;
-  bottom: 0.18em;
-  width: 4px;
-  border-radius: 4px;
-  background: linear-gradient(180deg, var(--brand-blue), var(--brand-violet));
-}
-.page-header p { padding-left: 14px; }
-.card { border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.nav-label { font-size: 10px; font-weight: 500; }
+.kpi-label { font-size: 11px; font-weight: 500; }
+.data-table thead th { font-size: 10.5px; font-weight: 500; }
+.badge { font-size: 10px; font-weight: 500; border-radius: var(--radius-pill); padding: 2px 9px; }
+
+.card { border-radius: var(--radius-lg); box-shadow: var(--shadow-xs); }
 .card-pad { padding: var(--space-6); }
-.kpi-card { transition: transform 0.15s var(--ease), box-shadow 0.15s var(--ease); }
-.kpi-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
-.kpi-icon { background: var(--accent-soft); color: var(--accent-strong); }
-.btn-primary { background: linear-gradient(135deg, var(--brand-blue), var(--brand-violet)); border-color: transparent; }
-.btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, var(--brand-blue-strong), var(--brand-violet)); }
-:root[data-theme='dark'] .btn-primary { background: linear-gradient(135deg, #6366f1, #8b5cf6); color: #fff; }
+.card-header h2,
+.card-header h3 { font-family: var(--font-display); font-size: 14.5px; font-weight: 700; }
+.kpi-card { transition: transform 0.15s var(--ease), box-shadow 0.15s var(--ease), border-color 0.15s var(--ease); }
+.kpi-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); border-color: color-mix(in srgb, var(--brand-blue) 35%, var(--border)); }
+.kpi-icon { background: var(--accent-soft); color: var(--accent-bright, var(--accent)); border-radius: 12px; }
+.kpi-value { font-weight: 800; letter-spacing: -0.02em; }
+
+/* Pill buttons and inputs */
+.btn { border-radius: var(--radius-pill); font-weight: 700; padding: 0 16px; }
+.btn-sm { padding: 0 12px; }
+.btn-icon { padding: 0; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); box-shadow: 0 6px 16px -8px color-mix(in srgb, var(--brand-blue) 70%, transparent); }
+.btn-primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); }
+.input { border-radius: 10px; }
+.input:focus { border-color: var(--brand-blue); }
+.segmented,
+.segmented button { border-radius: var(--radius-pill); }
+
+/* Sidebar: white panel, blue active pill with the brand rail */
+.sidebar { box-shadow: 1px 0 0 var(--sidebar-border); }
+.nav-link { border-radius: 10px; font-weight: 500; }
+.nav-link.active { font-weight: 700; }
+.nav-link.active::before { left: -12px; width: 3px; background: var(--brand-blue); }
+.nav-group-accent .nav-label { color: var(--sidebar-accent); }
+
+.topbar { backdrop-filter: saturate(1.4) blur(10px); }
+
 .agent-avatar { background: linear-gradient(135deg, var(--brand-blue), var(--brand-violet)); }
+
+/* Login: deep navy panel with the website's blue glow and grid */
+.login-aside {
+  background:
+    radial-gradient(900px 520px at 0% 0%, rgba(15, 141, 244, 0.28), transparent 60%),
+    radial-gradient(700px 480px at 100% 100%, rgba(139, 92, 246, 0.18), transparent 60%),
+    linear-gradient(160deg, #0a0f24 0%, #070e1e 100%);
+}
+.login-aside::after {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.05) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+.login-aside-mark { font-family: var(--font-mono); font-weight: 500; letter-spacing: 0.18em; }
+.login-aside-title { font-weight: 800; font-size: 32px; }
+
 @media (max-width: 640px) {
   .page { padding-top: var(--space-5); }
   .page-header { margin-bottom: var(--space-5); }
-  .page-header h1 { font-size: var(--text-xl); }
+  .page-header h1 { font-size: 22px; }
   .card-pad { padding: var(--space-4); }
 }
 
